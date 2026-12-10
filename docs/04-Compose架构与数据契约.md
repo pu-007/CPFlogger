@@ -99,7 +99,7 @@ sealed interface ParseMealResult {
 2. 检查 `numbersPart`：
    - 若含 `kcal` / `大卡` / `千卡`（不区分大小写）→ 返回 `NeedsCorrection(..., HAS_KCAL_UNIT)`。
    - 若数字之间含范围连接符 `~` / `-` / `–` / `—` / `至`（如 `60-80`）→ 返回 `NeedsCorrection(..., HAS_RANGE)`。
-3. 剥离允许的标签词（`碳水化合物|碳水|蛋白质|蛋白|脂肪|carbs?|protein|fat|[cpfCPF]|:|：|g|G|克`），按 `[,，、/\s／]+` 切分非空数值 Token。
+3. 从头到尾匹配三个字段。每个字段可带本位置的中英文标签、冒号和克数单位。第一项只接受碳水标签，第二项只接受蛋白质标签，第三项只接受脂肪标签。字段间使用空白或一个分隔符（`/／,，、`）及可选空白。`P60 C30 F10`、`60//30/10` 和未知文字都保留原文进入纠错。
 4. 若解析出恰好 **3 个非负有限十进制数** → 返回 `Success`；若为 0 个 → `EMPTY_OR_UNRELATED`；若 1–2 个 → `MISSING_NUMBERS`；若 ≥4 个 → `TOO_MANY_NUMBERS`。
 
 ### 2.4 供能比化简算法（`RatioSimplifier`）
@@ -115,11 +115,13 @@ sealed interface ParseMealResult {
 ## 3. Markdown 单一事实来源（SSOT）文件格式契约
 
 ### 3.1 铁律：第一个独占一行的 `---` 是神圣边界
-任何 `.md` 文件读取时使用严格行扫描寻找**第一个整行去除首尾空白后等于 `---`（即正则 `^---\r?$`）的行**：
+个人数据 Markdown 以第一个仅含三个半角短横的整行为界，允许 LF、CRLF 或文件末尾。识别前不裁剪空白，` ---` 和 `--- ` 都是普通内容。分界行的换行符之后即为自由备注的第一个字节。
 - **分界线上方（Programmatic Zone）**：由程序生成与解析。严禁使用 YAML Frontmatter（因为 Frontmatter 自带两个 `---`，会破坏第一条 `---` 边界规则）！结构化机器元数据统一放在顶部的 HTML 注释行 `<!-- cpf:meta ... -->` 中，普通 Markdown 阅读器预览时完全隐形、干净美观。
 - **分界线下方（User Free-Note Zone）**：**逐字节原样保留（Byte-for-Byte Preservation）**。用户写空行、代码块、列表，甚至在笔记里再写十条 `---` 分割线，程序重算上方餐次并重存文件时，分界线下方的字符串必须一字不改地拼回去！
 
 ### 3.2 每日文件标准模版（`journal/YYYY/MM/YYYY-MM-DD.md`）
+
+下面是完整设计的示意稿。v0.1.0 实际格式由 `DayMarkdown` 和往返测试定义：首行是 `<!-- cpf:day-v1 日期 新餐系数 目标kcal 目标供能比 -->`，没有目标时最后两项均为 `_`。餐次注释按顺序保存 UUID、时刻、时区、系数、原始克数和 UTF-8 备注的 Base64（空备注用 `_`）。供能比和克数组均以 `/` 分隔。正文面向阅读，重算使用注释中的原始字段。首版只有一套手设计划，日页直接保存当时采用的目标和系数。后续增加阶段、身体测量和导入校验时需提供格式迁移。
 
 ```markdown
 <!-- cpf:day-v1 date=2026-12-10 tz=Asia/Shanghai phase=CUTTING dayType=TRAINING newMealFactor=1.20 targetMode=MANUAL_RATIO targetKcal=2000 quotaC=250 quotaP=150 quotaF=44.44 heightCm=170 weightKg=68.0 measuredOn=2026-12-07 formulaVer=songsong-1.0 checksum=a94f2c1b -->

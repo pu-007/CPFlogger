@@ -8,6 +8,7 @@
 
 1. 安卓12+兼容，release默认 armv8a
 2. 使用 just 写 just file 来进行 build，test等操作，build出来的 apk 放到仓库根目录下的release目录
+3. 拆解任务，实时把已有开发进度记录到 `docs/PROCESS.md`，并在完成某一功能后及时更新
 
 ---
 
