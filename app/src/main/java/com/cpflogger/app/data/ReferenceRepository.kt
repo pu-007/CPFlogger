@@ -1,0 +1,183 @@
+package com.cpflogger.app.data
+
+import android.content.Context
+import java.math.BigDecimal
+
+data class ReferenceSheetMeta(
+    val path: String,
+    val title: String,
+    val category: String,
+    val sheetNumber: Int?,
+    val phaseTag: String?,
+    val slotKey: String?,
+    val slotLabel: String?,
+)
+
+data class ReferenceDocument(
+    val meta: ReferenceSheetMeta,
+    val programMarkdown: String,
+    val userNote: String,
+)
+
+data class ReferenceSearchHit(
+    val meta: ReferenceSheetMeta,
+    val sectionHeading: String,
+    val anchor: String?,
+    val snippet: String,
+)
+
+object ReferenceCatalog {
+    val ALL_SHEETS: List<ReferenceSheetMeta> = listOf(
+        ReferenceSheetMeta("好人松松/README.md", "导读与总目录（19表全览）", "导读", 0, null, null, null),
+        ReferenceSheetMeta("好人松松/导读/食物避坑与定量速查.md", "食物避坑、外卖法则与固定克数速查", "导读", null, null, null, null),
+        ReferenceSheetMeta("好人松松/计算依据/公式与口径对照.md", "计算依据：原表公式与整餐估算对照", "计算依据", null, null, null, null),
+        ReferenceSheetMeta("好人松松/减脂/01-早饭后练-早起版.md", "表 1：减脂 · 早饭后练（早起版）", "减脂", 1, "CUTTING", "early_morning", "早起早饭后"),
+        ReferenceSheetMeta("好人松松/减脂/02-早饭后练-晚起版.md", "表 2：减脂 · 早饭后练（晚起版）", "减脂", 2, "CUTTING", "late_morning", "晚起早饭后"),
+        ReferenceSheetMeta("好人松松/减脂/03-午饭前练.md", "表 3：减脂 · 午饭前练", "减脂", 3, "CUTTING", "before_lunch", "午饭前"),
+        ReferenceSheetMeta("好人松松/减脂/04-午饭后练.md", "表 4：减脂 · 午饭后练", "减脂", 4, "CUTTING", "after_lunch", "午饭后"),
+        ReferenceSheetMeta("好人松松/减脂/05-晚饭前练.md", "表 5：减脂 · 晚饭前练", "减脂", 5, "CUTTING", "before_dinner", "晚饭前"),
+        ReferenceSheetMeta("好人松松/减脂/06-晚饭后练.md", "表 6：减脂 · 晚饭后练", "减脂", 6, "CUTTING", "after_dinner", "晚饭后"),
+        ReferenceSheetMeta("好人松松/减脂/07-夜里练.md", "表 7：减脂 · 夜里练", "减脂", 7, "CUTTING", "night", "夜里练"),
+        ReferenceSheetMeta("好人松松/减脂/08-无力训者.md", "表 8：减脂 · 无力训者", "减脂", 8, "CUTTING", "no_lift", "无力训"),
+        ReferenceSheetMeta("好人松松/增肌/09-早饭后练-早起版.md", "表 9：增肌 · 早饭后练（早起版）", "增肌", 9, "BULKING", "early_morning", "早起早饭后"),
+        ReferenceSheetMeta("好人松松/增肌/10-早饭后练-晚起版.md", "表 10：增肌 · 早饭后练（晚起版）", "增肌", 10, "BULKING", "late_morning", "晚起早饭后"),
+        ReferenceSheetMeta("好人松松/增肌/11-午饭前练.md", "表 11：增肌 · 午饭前练", "增肌", 11, "BULKING", "before_lunch", "午饭前"),
+        ReferenceSheetMeta("好人松松/增肌/12-午饭后练.md", "表 12：增肌 · 午饭后练", "增肌", 12, "BULKING", "after_lunch", "午饭后"),
+        ReferenceSheetMeta("好人松松/增肌/13-晚饭前练.md", "表 13：增肌 · 晚饭前练", "增肌", 13, "BULKING", "before_dinner", "晚饭前"),
+        ReferenceSheetMeta("好人松松/增肌/14-晚饭后练.md", "表 14：增肌 · 晚饭后练", "增肌", 14, "BULKING", "after_dinner", "晚饭后"),
+        ReferenceSheetMeta("好人松松/增肌/15-夜里练.md", "表 15：增肌 · 夜里练", "增肌", 15, "BULKING", "night", "夜里练"),
+        ReferenceSheetMeta("好人松松/有氧/16-有氧热量消耗.md", "表 16：每小时有氧运动的热量消耗", "有氧", 16, null, null, null),
+        ReferenceSheetMeta("好人松松/问答/17-减脂问答汇总.md", "表 17：减脂 · 问答汇总（26问全解）", "问答", 17, null, null, null),
+        ReferenceSheetMeta("好人松松/问答/18-增肌问答汇总.md", "表 18：增肌 · 问答汇总（18问全解）", "问答", 18, null, null, null),
+    )
+
+    fun findByPath(path: String): ReferenceSheetMeta =
+        ALL_SHEETS.find { it.path == path } ?: ALL_SHEETS.first()
+
+    fun findPlanSheet(phaseTag: String, slotKey: String): ReferenceSheetMeta? =
+        ALL_SHEETS.find { it.phaseTag == phaseTag && it.slotKey == slotKey }
+            ?: ALL_SHEETS.firstOrNull { it.phaseTag == phaseTag }
+
+    fun resolveRelativeLink(currentPath: String, href: String): Pair<String, String?>? {
+        if (href.startsWith("http://") || href.startsWith("https://")) return null
+        val anchor = href.substringAfter('#', "").ifBlank { null }
+        val relFile = href.substringBefore('#')
+        if (relFile.isBlank()) return currentPath to anchor
+        val baseSegments = currentPath.split('/').dropLast(1).toMutableList()
+        for (seg in relFile.split('/')) {
+            when (seg) {
+                "", "." -> Unit
+                ".." -> if (baseSegments.isNotEmpty()) baseSegments.removeAt(baseSegments.lastIndex)
+                else -> baseSegments.add(seg)
+            }
+        }
+        val targetPath = baseSegments.joinToString("/")
+        return if (ALL_SHEETS.any { it.path == targetPath }) targetPath to anchor else null
+    }
+
+    private val CARB_PCT_REGEX = Regex("碳水\\s*__\\s*g（全天([0-9.]+)%([^）]*)）")
+    private val PROT_PCT_REGEX = Regex("蛋白质\\s*__\\s*g（全天([0-9.]+)%([^）]*)）")
+
+    fun substitutePersonalQuota(
+        line: String,
+        carbsQuota: BigDecimal?,
+        proteinQuota: BigDecimal?,
+    ): String {
+        var result = line
+        if (carbsQuota != null && carbsQuota.signum() > 0) {
+            result = CARB_PCT_REGEX.replace(result) { m ->
+                val pct = m.groupValues[1].toBigDecimalOrNull()
+                val suffix = m.groupValues[2]
+                if (pct != null) {
+                    val g = (carbsQuota * pct).movePointLeft(2)
+                    val riceG = g * BigDecimal("3")
+                    "碳水 **${g.setScale(0, java.math.RoundingMode.HALF_UP)} g**（全天${m.groupValues[1]}%$suffix · 约 ${riceG.setScale(0, java.math.RoundingMode.HALF_UP)}g 熟米饭）"
+                } else m.value
+            }
+        }
+        if (proteinQuota != null && proteinQuota.signum() > 0) {
+            result = PROT_PCT_REGEX.replace(result) { m ->
+                val pct = m.groupValues[1].toBigDecimalOrNull()
+                val suffix = m.groupValues[2]
+                if (pct != null) {
+                    val g = (proteinQuota * pct).movePointLeft(2)
+                    val meatG = g * BigDecimal("4")
+                    "蛋白质 **${g.setScale(0, java.math.RoundingMode.HALF_UP)} g**（全天${m.groupValues[1]}%$suffix · 约 ${meatG.setScale(0, java.math.RoundingMode.HALF_UP)}g 熟瘦肉）"
+                } else m.value
+            }
+        }
+        return result
+    }
+}
+
+class ReferenceRepository(
+    private val context: Context,
+    private val journal: Journal,
+) {
+    private val cache = mutableMapOf<String, String>()
+
+    @Synchronized
+    fun readBundledRaw(path: String): String = cache.getOrPut(path) {
+        context.assets.open(path).bufferedReader(Charsets.UTF_8).use { it.readText() }
+    }
+
+    fun loadDocument(path: String): ReferenceDocument {
+        val meta = ReferenceCatalog.findByPath(path)
+        val raw = readBundledRaw(meta.path)
+        val program = SplitBoundary.splitOrNull(raw)?.programZone ?: raw
+        val userNote = journal.loadReferenceUserNote(meta.path)
+        return ReferenceDocument(meta, program, userNote)
+    }
+
+    fun saveUserNote(path: String, note: String) {
+        val meta = ReferenceCatalog.findByPath(path)
+        val raw = readBundledRaw(meta.path)
+        journal.saveReferenceUserCopy(meta.path, raw, note)
+    }
+
+    fun searchAll(query: String): List<ReferenceSearchHit> {
+        val q = query.trim()
+        if (q.isEmpty()) return emptyList()
+        val keywords = q.lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
+        val hits = mutableListOf<ReferenceSearchHit>()
+
+        for (meta in ReferenceCatalog.ALL_SHEETS) {
+            val raw = runCatching { readBundledRaw(meta.path) }.getOrNull() ?: continue
+            val program = SplitBoundary.splitOrNull(raw)?.programZone ?: raw
+            var currentHeading = meta.title
+            var currentAnchor: String? = null
+            val lines = program.lines()
+
+            // Title match
+            if (keywords.all { meta.title.lowercase().contains(it) }) {
+                hits += ReferenceSearchHit(meta, meta.title, null, "直达章节：${meta.title}")
+            }
+
+            for (line in lines) {
+                val trimmed = line.trim()
+                if (trimmed.startsWith("<!-- cpf:anchor=") && trimmed.endsWith("-->")) {
+                    currentAnchor = trimmed.removePrefix("<!-- cpf:anchor=").removeSuffix("-->").trim()
+                    continue
+                }
+                if (trimmed.startsWith("<!--")) continue
+                if (trimmed.startsWith("#")) {
+                    currentHeading = trimmed.trimStart('#').trim()
+                }
+                val lower = trimmed.lowercase()
+                if (trimmed.isNotEmpty() && keywords.all { lower.contains(it) }) {
+                    val cleanSnippet = trimmed.replace("**", "").take(110)
+                    if (hits.none { it.meta.path == meta.path && it.sectionHeading == currentHeading && it.snippet == cleanSnippet }) {
+                        hits += ReferenceSearchHit(
+                            meta = meta,
+                            sectionHeading = currentHeading,
+                            anchor = currentAnchor,
+                            snippet = cleanSnippet,
+                        )
+                    }
+                    if (hits.count { it.meta.path == meta.path } >= 6) break
+                }
+            }
+        }
+        return hits.take(60)
+    }
+}

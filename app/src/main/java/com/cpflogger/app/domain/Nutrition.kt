@@ -8,52 +8,284 @@ import java.time.LocalTime
 import java.time.ZoneId
 import java.util.UUID
 
-private val weights = listOf(4, 4, 9).map(Int::toBigDecimal)
-val nutrients = listOf("碳水", "蛋白质", "脂肪")
-fun BigDecimal.display(digits: Int = 1) = setScale(digits, HALF_UP).stripTrailingZeros().toPlainString()
-fun percent(value: BigDecimal, total: BigDecimal?) = if (total == null || total.signum() == 0) "—"
+private val ENERGY_WEIGHTS = listOf(4, 4, 9).map(Int::toBigDecimal)
+val NUTRIENT_LABELS = listOf("碳水", "蛋白质", "脂肪")
+val NUTRIENT_SYMBOLS = listOf("●", "■", "▲")
+
+fun BigDecimal.display(digits: Int = 1): String =
+    setScale(digits, HALF_UP).stripTrailingZeros().toPlainString()
+
+fun percent(value: BigDecimal, total: BigDecimal?): String =
+    if (total == null || total.signum() <= 0) "—"
     else "%" + value.movePointRight(2).divide(total, 1, HALF_UP).display()
 
-data class Macros(val grams: List<BigDecimal>) {
-    init { require(grams.size == 3 && grams.all { it.signum() >= 0 }) }
-    val energy = grams.zip(weights, BigDecimal::multiply)
-    val kcal = energy.reduce(BigDecimal::add)
-    val ratio by lazy { energyRatio(energy) }
-    fun scale(factor: BigDecimal) = Macros(grams.map { it * factor })
-    operator fun plus(other: Macros) = Macros(grams.zip(other.grams, BigDecimal::add))
-    fun input() = grams.joinToString("/") { it.toPlainString() }
+enum class Gender(val label: String) {
+    MALE("男"),
+    FEMALE("女"),
 }
 
-data class Target(val kcal: BigDecimal, val shares: Macros) {
-    init { require(kcal.signum() > 0 && shares.grams.any { it.signum() > 0 }) }
-    val quota = shares.grams.zip(weights) { part, weight ->
-        (kcal * part).divide(shares.grams.reduce(BigDecimal::add) * weight, MathContext.DECIMAL128)
+enum class Phase(val label: String) {
+    CUTTING("减脂"),
+    BULKING("增肌"),
+}
+
+enum class DayType(val label: String, val shortLabel: String) {
+    TRAINING("力训日", "力训日"),
+    REST("休息日", "休息日"),
+    NO_LIFT_DAILY("日常无力训", "无力训"),
+}
+
+enum class TrainingLevel(val label: String) {
+    BEGINNER("新手"),
+    INTERMEDIATE("有基础"),
+    ADVANCED("老手"),
+}
+
+enum class TargetMode(val label: String, val badge: String) {
+    FORMULA_RECOMMENDED("公式推荐", "公式推荐"),
+    MANUAL_RATIO("手填热量与比例", "手设"),
+    MANUAL_PER_KG("手填每公斤配额", "手设 g/kg"),
+}
+
+enum class HistoryGroupMode(val label: String) {
+    MONTH("按月"),
+    WEEK("按周"),
+    DAY("按日"),
+}
+
+data class Macros(val grams: List<BigDecimal>) {
+    constructor(carbs: BigDecimal, protein: BigDecimal, fat: BigDecimal) :
+        this(listOf(carbs, protein, fat))
+
+    init {
+        require(grams.size == 3 && grams.all { it.signum() >= 0 }) {
+            "三项营养素克数必须为非负数"
+        }
+    }
+
+    val carbs: BigDecimal get() = grams[0]
+    val protein: BigDecimal get() = grams[1]
+    val fat: BigDecimal get() = grams[2]
+    val energy: List<BigDecimal> = grams.zip(ENERGY_WEIGHTS, BigDecimal::multiply)
+    val kcal: BigDecimal = energy.reduce(BigDecimal::add)
+    val ratio: String by lazy { energyRatio(energy) }
+
+    fun scale(factor: BigDecimal): Macros = Macros(grams.map { it * factor })
+    operator fun plus(other: Macros): Macros = Macros(grams.zip(other.grams, BigDecimal::add))
+    fun input(): String = grams.joinToString("/") { it.stripTrailingZeros().toPlainString() }
+    fun displaySlash(): String = grams.joinToString("/") { it.display() }
+
+    companion object {
+        val ZERO = Macros(List(3) { BigDecimal.ZERO })
     }
 }
 
-data class Meal(val raw: Macros, val note: String, val time: LocalTime, val factor: BigDecimal,
-                val id: UUID = UUID.randomUUID(), val zone: ZoneId = ZoneId.systemDefault()) {
-    init { require(factor.signum() > 0) }
-    val adjusted = raw.scale(factor)
+data class Target(
+    val kcal: BigDecimal,
+    val quotas: Macros,
+    val mode: TargetMode = TargetMode.MANUAL_RATIO,
+    val manualShares: Macros? = null,
+) {
+    init {
+        require(kcal.signum() > 0 && quotas.grams.any { it.signum() > 0 }) {
+            "目标热量与配额必须大于零"
+        }
+    }
+
+    val quota: List<BigDecimal> get() = quotas.grams
+
+    val ratioDisplay: String
+        get() = if (mode == TargetMode.MANUAL_RATIO && manualShares != null) {
+            energyRatio(manualShares.grams)
+        } else {
+            quotas.ratio
+        }
+
+    companion object {
+        fun fromRatio(
+            kcal: BigDecimal,
+            shares: Macros,
+            mode: TargetMode = TargetMode.MANUAL_RATIO,
+        ): Target {
+            require(kcal.signum() > 0 && shares.grams.any { it.signum() > 0 })
+            val shareSum = shares.grams.reduce(BigDecimal::add)
+            val quotas = shares.grams.zip(ENERGY_WEIGHTS) { part, weight ->
+                (kcal * part).divide(shareSum * weight, MathContext.DECIMAL128)
+            }
+            return Target(kcal, Macros(quotas), mode, shares)
+        }
+
+        fun fromQuotas(
+            quotas: Macros,
+            kcalOverride: BigDecimal? = null,
+            mode: TargetMode = TargetMode.FORMULA_RECOMMENDED,
+        ): Target {
+            val totalKcal = kcalOverride ?: quotas.kcal
+            return Target(totalKcal, quotas, mode, null)
+        }
+    }
 }
 
-data class Day(val date: LocalDate, val meals: List<Meal> = emptyList(), val note: String = "",
-               val target: Target? = null, val factor: BigDecimal = BigDecimal.ONE) {
-    val total = meals.fold(Macros(List(3) { BigDecimal.ZERO })) { sum, meal -> sum + meal.adjusted }
-    fun put(meal: Meal) = copy(meals = (meals.filterNot { it.id == meal.id } + meal).sortedBy { it.time })
-    fun portions(meal: Meal) = "占已吃 ${percent(meal.adjusted.kcal, total.kcal)} · 占配额 ${percent(meal.adjusted.kcal, target?.kcal)}"
-    fun details(meal: Meal) = nutrients.mapIndexed { i, name ->
+data class BodyProfile(
+    val heightCm: BigDecimal,
+    val weightKg: BigDecimal,
+    val measuredOn: LocalDate,
+) {
+    init {
+        require(heightCm.signum() > 0 && weightKg.signum() > 0) {
+            "身高与体重必须大于零"
+        }
+    }
+
+    val bmi: BigDecimal by lazy {
+        val meters = heightCm.movePointLeft(2)
+        weightKg.divide(meters * meters, MathContext.DECIMAL128)
+    }
+
+    val bmiRangeLabel: String
+        get() {
+            val v = bmi.toDouble()
+            return when {
+                v < 18.5 -> "偏瘦 (<18.5)"
+                v < 24.0 -> "正常 (18.5–24)"
+                v < 28.0 -> "超重 (24–28)"
+                else -> "偏高 (≥28)"
+            }
+        }
+}
+
+data class MeasurementEntry(
+    val id: String = UUID.randomUUID().toString(),
+    val date: LocalDate,
+    val heightCm: BigDecimal,
+    val weightKg: BigDecimal,
+) {
+    fun toBodyProfile(): BodyProfile = BodyProfile(heightCm, weightKg, date)
+}
+
+data class Meal(
+    val raw: Macros,
+    val note: String,
+    val time: LocalTime,
+    val factor: BigDecimal,
+    val isExactWeight: Boolean = factor.compareTo(BigDecimal.ONE) == 0,
+    val id: UUID = UUID.randomUUID(),
+    val zone: ZoneId = ZoneId.systemDefault(),
+) {
+    init {
+        require(factor.signum() > 0) { "修正系数必须大于零" }
+    }
+
+    val adjusted: Macros = raw.scale(factor)
+}
+
+data class Day(
+    val date: LocalDate,
+    val meals: List<Meal> = emptyList(),
+    val note: String = "",
+    val target: Target? = null,
+    val factor: BigDecimal = BigDecimal.ONE,
+    val phase: Phase? = null,
+    val dayType: DayType? = null,
+    val body: BodyProfile? = null,
+    val formulaVersion: String = "songsong-1.0",
+    val isPersisted: Boolean = false,
+) {
+    val total: Macros = meals.fold(Macros.ZERO) { sum, meal -> sum + meal.adjusted }
+
+    fun put(meal: Meal): Day = copy(
+        meals = (meals.filterNot { it.id == meal.id } + meal).sortedWith(
+            compareBy<Meal> { it.time }.thenBy { it.id.toString() }
+        )
+    )
+
+    fun portions(meal: Meal): String =
+        "占已吃 ${percent(meal.adjusted.kcal, total.kcal)} · 占配额 ${percent(meal.adjusted.kcal, target?.kcal)}"
+
+    fun details(meal: Meal): List<String> = NUTRIENT_LABELS.mapIndexed { i, name ->
         val amount = meal.adjusted.grams[i]
         "$name ${amount.display()} g · 占已吃 ${percent(amount, total.grams[i])} · 占配额 ${percent(amount, target?.quota?.get(i))}"
     }
 }
 
-// For sums up to 48 the permitted error in each numerator is at most 0.24.
-// Thus rounding gives the only possible candidate for a given sum.
+data class DaySummary(
+    val date: LocalDate,
+    val mealCount: Int,
+    val adjustedMacros: Macros,
+    val targetKcal: BigDecimal?,
+    val hasUserNote: Boolean,
+    val hasMeasurement: Boolean,
+    val measuredWeightKg: BigDecimal?,
+    val phase: Phase?,
+    val dayType: DayType?,
+    val searchKeywords: String = "",
+)
+
+data class PlanEntry(
+    val id: String = UUID.randomUUID().toString(),
+    val effectiveDate: LocalDate,
+    val createdAtEpochMs: Long = System.currentTimeMillis(),
+    val gender: Gender = Gender.MALE,
+    val age: Int = 26,
+    val heightCm: BigDecimal = BigDecimal("170"),
+    val weightKg: BigDecimal = BigDecimal("68.0"),
+    val phase: Phase = Phase.CUTTING,
+    val hasLifting: Boolean = true,
+    val trainingLevel: TrainingLevel = TrainingLevel.INTERMEDIATE,
+    val weeklyCardioKcal: BigDecimal = BigDecimal.ZERO,
+    val defaultDayType: DayType = DayType.TRAINING,
+    val targetMode: TargetMode = TargetMode.FORMULA_RECOMMENDED,
+    val cuttingDeficitPercent: BigDecimal = BigDecimal("20"),
+    val bulkingSurplusPercent: BigDecimal = BigDecimal("5"),
+    val cuttingFactor: BigDecimal = BigDecimal("1.20"),
+    val bulkingFactor: BigDecimal = BigDecimal("1.20"),
+    val cuttingFactorConfirmed: Boolean = true,
+    val bulkingFactorConfirmed: Boolean = false,
+    val trainingTarget: Target,
+    val restTarget: Target,
+    val noLiftTarget: Target,
+    val manualRatioShares: Macros = Macros(BigDecimal("5"), BigDecimal("3"), BigDecimal("2")),
+    val carbsPerKgTraining: BigDecimal = BigDecimal("2.5"),
+    val carbsPerKgRest: BigDecimal = BigDecimal("1.9"),
+    val proteinPerKg: BigDecimal = BigDecimal("1.5"),
+    val manualFatGrams: BigDecimal = BigDecimal("60"),
+    val formulaVersion: String = "songsong-1.0",
+) {
+    fun activeDayType(): DayType = if (!hasLifting) DayType.NO_LIFT_DAILY else {
+        if (defaultDayType == DayType.NO_LIFT_DAILY) DayType.TRAINING else defaultDayType
+    }
+
+    fun targetFor(dayType: DayType): Target = when {
+        !hasLifting || dayType == DayType.NO_LIFT_DAILY -> noLiftTarget
+        dayType == DayType.REST -> restTarget
+        else -> trainingTarget
+    }
+
+    fun factorFor(p: Phase = phase): BigDecimal = when (p) {
+        Phase.CUTTING -> cuttingFactor
+        Phase.BULKING -> bulkingFactor
+    }
+
+    fun withTargetFor(dayType: DayType, newTarget: Target): PlanEntry = when {
+        !hasLifting || dayType == DayType.NO_LIFT_DAILY -> copy(noLiftTarget = newTarget)
+        dayType == DayType.REST -> copy(restTarget = newTarget)
+        else -> copy(trainingTarget = newTarget)
+    }
+}
+
+data class UserPreferences(
+    val reminderEnabled: Boolean = false,
+    val reminderDayOfWeek: Int = 1,
+    val reminderTime: LocalTime = LocalTime.of(8, 0),
+    val historyGroupMode: HistoryGroupMode = HistoryGroupMode.MONTH,
+    val lastReferencePath: String = "好人松松/README.md",
+    val applyQuotaInReference: Boolean = true,
+)
+
 fun energyRatio(values: List<BigDecimal>): String {
     val sum = values.reduce(BigDecimal::add)
     if (sum.signum() == 0) return "—"
-    val scale = values.maxOf { it.scale() }
+    val scale = values.maxOf { it.scale().coerceAtLeast(0) }
     val integers = values.map { it.movePointRight(scale).toBigIntegerExact() }
     val gcd = integers.reduce { a, b -> a.gcd(b) }
     val exact = integers.map { it / gcd }
@@ -61,14 +293,21 @@ fun energyRatio(values: List<BigDecimal>): String {
     if (exact.max() <= 16.toBigInteger()) return fallback
     fun checked(parts: List<BigDecimal>): String? {
         val denom = parts.reduce(BigDecimal::add)
+        if (denom.signum() == 0) return null
         val errors = values.indices.map { i -> (parts[i] * sum - values[i] * denom).abs() }
-        if (values.indices.any { values[it].signum() != parts[it].signum() } || errors.max() * 200.toBigDecimal() > sum * denom) return null
+        if (values.indices.any { values[it].signum() != parts[it].signum() } ||
+            errors.max() * 200.toBigDecimal() > sum * denom
+        ) return null
         return (if (errors.max().signum() == 0) "" else "≈ ") + parts.joinToString(":") { it.display() }
     }
     for (n in 1..48) {
         val parts = values.map { (it * n.toBigDecimal()).divide(sum, 0, HALF_UP) }
-        if (parts.max() <= 16.toBigDecimal() && parts.reduce(BigDecimal::add) == n.toBigDecimal()) checked(parts)?.let { return it }
+        if (parts.max() <= 16.toBigDecimal() && parts.reduce(BigDecimal::add) == n.toBigDecimal()) {
+            checked(parts)?.let { return it }
+        }
     }
-    for (n in 2..10) checked(values.map { (it * n.toBigDecimal()).divide(values.max(), 1, HALF_UP) })?.let { return it }
+    for (n in 2..10) {
+        checked(values.map { (it * n.toBigDecimal()).divide(values.max(), 1, HALF_UP) })?.let { return it }
+    }
     return fallback
 }

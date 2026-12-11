@@ -19,6 +19,9 @@ android {
         versionName = releaseVersion
         ndk { abiFilters += "arm64-v8a" }
     }
+    sourceSets {
+        getByName("main").assets.directories.add("../reference")
+    }
     buildFeatures { compose = true }
     buildTypes { release { signingConfig = signingConfigs.getByName("debug") } }
 }
@@ -26,5 +29,9 @@ android {
 dependencies {
     implementation("androidx.activity:activity-compose:1.13.0")
     implementation("androidx.compose.material3:material3:1.4.0")
+    implementation("androidx.compose.material:material-icons-core:1.7.8")
+    implementation("androidx.lifecycle:lifecycle-viewmodel-compose:2.9.4")
+    implementation("androidx.documentfile:documentfile:1.0.0")
+    implementation("androidx.work:work-runtime-ktx:2.10.1")
     testImplementation("junit:junit:4.13.2")
 }

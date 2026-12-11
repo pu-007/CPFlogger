@@ -1,0 +1,402 @@
+package com.cpflogger.app.data
+
+import com.cpflogger.app.domain.*
+import com.cpflogger.app.domain.Target
+import java.math.BigDecimal
+import java.time.LocalDate
+import java.time.LocalTime
+import java.time.ZoneId
+import java.time.format.DateTimeFormatter
+import java.util.Base64
+import java.util.Locale
+import java.util.UUID
+
+private fun parseKvComment(line: String, expectedTag: String): Map<String, String>? {
+    val prefix = "<!-- cpf:$expectedTag "
+    if (!line.startsWith(prefix) || !line.endsWith(" -->")) return null
+    val body = line.removePrefix(prefix).removeSuffix(" -->").trim()
+    if (body.isEmpty()) return emptyMap()
+    return body.split(Regex("\\s+")).mapNotNull { token ->
+        val idx = token.indexOf('=')
+        if (idx <= 0) null else token.substring(0, idx) to token.substring(idx + 1)
+    }.toMap()
+}
+
+private fun b64Encode(text: String): String =
+    Base64.getEncoder().encodeToString(text.toByteArray(Charsets.UTF_8)).ifEmpty { "_" }
+
+private fun b64Decode(token: String): String =
+    if (token == "_" || token.isEmpty()) "" else Base64.getDecoder().decode(token).decodeToString()
+
+private fun escapeInlineMd(text: String): String =
+    text.map { if (it in "\\`*_{}[]<>()#!|~&") "\\$it" else it.toString() }.joinToString("")
+
+private fun parseMacrosSlash(text: String): Macros =
+    Macros(text.split('/').map(String::toBigDecimal))
+
+object DayMarkdown {
+    private val WEEKDAY_FMT = DateTimeFormatter.ofPattern("EEEE", Locale.CHINA)
+
+    data class DecodedDay(
+        val day: Day,
+        val checksumMatches: Boolean,
+    )
+
+    fun encode(day: Day): String {
+        val bodyWithoutMeta = renderProgramBody(day)
+        val sum = SplitBoundary.checksum(bodyWithoutMeta)
+        val target = day.target
+        val meta = buildString {
+            append("<!-- cpf:day-v2")
+            append(" date=${day.date}")
+            append(" tz=${ZoneId.systemDefault().id}")
+            append(" factor=${day.factor.stripTrailingZeros().toPlainString()}")
+            append(" phase=${day.phase?.name ?: "_"}")
+            append(" dayType=${day.dayType?.name ?: "_"}")
+            append(" targetMode=${target?.mode?.name ?: "_"}")
+            append(" targetKcal=${target?.kcal?.stripTrailingZeros()?.toPlainString() ?: "_"}")
+            append(" quotas=${target?.quotas?.input() ?: "_"}")
+            append(" shares=${target?.manualShares?.input() ?: "_"}")
+            append(" heightCm=${day.body?.heightCm?.stripTrailingZeros()?.toPlainString() ?: "_"}")
+            append(" weightKg=${day.body?.weightKg?.stripTrailingZeros()?.toPlainString() ?: "_"}")
+            append(" measuredOn=${day.body?.measuredOn ?: "_"}")
+            append(" formulaVer=${day.formulaVersion}")
+            append(" checksum=$sum")
+            append(" -->")
+        }
+        return buildString {
+            appendLine(meta)
+            append(bodyWithoutMeta)
+            appendLine("---")
+            append(day.note)
+        }
+    }
+
+    private fun renderProgramBody(day: Day): String = buildString {
+        val target = day.target
+        appendLine("# ${day.date} ${day.date.format(WEEKDAY_FMT)}")
+        appendLine()
+        appendLine("## 已摄入 ${day.total.kcal.display(0)} / ${target?.kcal?.display(0) ?: "—"} kcal · ${percent(day.total.kcal, target?.kcal)}")
+        appendLine()
+        val phaseLine = buildList {
+            day.phase?.let { add(it.label) }
+            day.dayType?.let { add(it.label) }
+            add("新餐估算 ×${day.factor.display(2)}")
+        }.joinToString(" · ")
+        appendLine("- $phaseLine")
+        day.body?.let { b ->
+            appendLine("- 身高 ${b.heightCm.display()} cm · 体重 ${b.weightKg.display()} kg · BMI ${b.bmi.display()} · 实测 ${b.measuredOn}")
+        }
+        val targetRatioPart = if (target != null) "${target.ratioDisplay}（${target.mode.badge}）" else "—"
+        appendLine("- 目标供能比 $targetRatioPart · 实际供能比 ${day.total.ratio}")
+        NUTRIENT_LABELS.forEachIndexed { i, label ->
+            val eaten = day.total.grams[i].display()
+            val quota = target?.quota?.get(i)
+            appendLine("- $label $eaten / ${quota?.display() ?: "—"} g · ${percent(day.total.grams[i], quota)}")
+        }
+        appendLine()
+        appendLine("## 餐次")
+        appendLine()
+        for (meal in day.meals) {
+            val noteToken = b64Encode(meal.note)
+            appendLine("<!-- cpf:meal-v2 id=${meal.id} time=${meal.time} tz=${meal.zone.id} factor=${meal.factor.stripTrailingZeros().toPlainString()} exact=${meal.isExactWeight} raw=${meal.raw.input()} note=$noteToken -->")
+            val notePart = if (meal.note.isBlank()) {
+                if (meal.isExactWeight) "按原值 ×1.00" else "估算 ×${meal.factor.display(2)}"
+            } else {
+                escapeInlineMd(meal.note) + if (meal.isExactWeight) " · 按原值 ×1.00" else ""
+            }
+            appendLine("- ${meal.time} · ${meal.adjusted.kcal.display(0)} kcal · $notePart · ${day.portions(meal)}")
+            appendLine("  - 原始 ${meal.raw.displaySlash()} g · ${meal.raw.kcal.display(0)} kcal · ×${meal.factor.display(2)} → ${meal.adjusted.displaySlash()} g · ${meal.adjusted.kcal.display(0)} kcal（供能比 ${meal.adjusted.ratio}）")
+            day.details(meal).forEach { appendLine("  - $it") }
+        }
+        appendLine()
+    }
+
+    fun decodeWithCheck(text: String): DecodedDay {
+        val split = SplitBoundary.split(text)
+        val lines = split.programZone.lines()
+        val firstComment = lines.firstOrNull { it.startsWith("<!-- cpf:") }
+            ?: throw IllegalArgumentException("缺少 cpf 元数据头")
+        return if (firstComment.startsWith("<!-- cpf:day-v2 ")) {
+            decodeV2(lines, split.programZone, split.userNoteZone)
+        } else {
+            DecodedDay(decodeLegacyV1(lines, split.userNoteZone), checksumMatches = true)
+        }
+    }
+
+    fun decode(text: String): Day = decodeWithCheck(text).day
+
+    private fun decodeV2(lines: List<String>, programZone: String, userNote: String): DecodedDay {
+        val head = parseKvComment(lines.first { it.startsWith("<!-- cpf:day-v2 ") }, "day-v2")
+            ?: throw IllegalArgumentException("无法解析 day-v2 元数据")
+        val date = LocalDate.parse(requireNotNull(head["date"]))
+        val factor = requireNotNull(head["factor"]).toBigDecimal().also { require(it.signum() > 0) }
+        val phase = head["phase"]?.takeIf { it != "_" }?.let(Phase::valueOf)
+        val dayType = head["dayType"]?.takeIf { it != "_" }?.let(DayType::valueOf)
+        val mode = head["targetMode"]?.takeIf { it != "_" }?.let(TargetMode::valueOf) ?: TargetMode.MANUAL_RATIO
+        val targetKcal = head["targetKcal"]?.takeIf { it != "_" }?.toBigDecimal()
+        val quotas = head["quotas"]?.takeIf { it != "_" }?.let(::parseMacrosSlash)
+        val shares = head["shares"]?.takeIf { it != "_" }?.let(::parseMacrosSlash)
+        val target = when {
+            targetKcal != null && quotas != null -> Target(targetKcal, quotas, mode, shares)
+            targetKcal != null && shares != null -> Target.fromRatio(targetKcal, shares, mode)
+            else -> null
+        }
+        val heightCm = head["heightCm"]?.takeIf { it != "_" }?.toBigDecimal()
+        val weightKg = head["weightKg"]?.takeIf { it != "_" }?.toBigDecimal()
+        val measuredOn = head["measuredOn"]?.takeIf { it != "_" }?.let(LocalDate::parse)
+        val body = if (heightCm != null && weightKg != null && measuredOn != null) {
+            BodyProfile(heightCm, weightKg, measuredOn)
+        } else null
+
+        val meals = lines.filter { it.startsWith("<!-- cpf:meal-v2 ") }.map { line ->
+            val kv = parseKvComment(line, "meal-v2") ?: throw IllegalArgumentException("餐次格式错误")
+            Meal(
+                raw = parseMacrosSlash(requireNotNull(kv["raw"])),
+                note = b64Decode(kv["note"] ?: "_"),
+                time = LocalTime.parse(requireNotNull(kv["time"])),
+                factor = requireNotNull(kv["factor"]).toBigDecimal(),
+                isExactWeight = kv["exact"]?.toBooleanStrictOrNull() ?: false,
+                id = UUID.fromString(requireNotNull(kv["id"])),
+                zone = ZoneId.of(kv["tz"] ?: ZoneId.systemDefault().id),
+            )
+        }
+        require(meals.distinctBy { it.id }.size == meals.size) { "存在重复餐次 ID" }
+        val day = Day(
+            date = date,
+            meals = meals.sortedWith(compareBy<Meal> { it.time }.thenBy { it.id.toString() }),
+            note = userNote,
+            target = target,
+            factor = factor,
+            phase = phase,
+            dayType = dayType,
+            body = body,
+            formulaVersion = head["formulaVer"] ?: "songsong-1.0",
+            isPersisted = true,
+        )
+        val recordedSum = head["checksum"]
+        val bodyAfterFirstLine = programZone.substringAfter('\n', "")
+        val matches = recordedSum == null || SplitBoundary.checksum(bodyAfterFirstLine) == recordedSum
+        return DecodedDay(day, matches)
+    }
+
+    private fun decodeLegacyV1(lines: List<String>, userNote: String): Day {
+        val metadata = lines.filter { it.startsWith("<!-- cpf:") }.map { line ->
+            require(line.endsWith(" -->"))
+            line.removePrefix("<!-- cpf:").removeSuffix(" -->").split(' ')
+        }
+        val head = metadata.first()
+        require(head.size == 5 && head[0] == "day-v1")
+        val meals = metadata.drop(1).map { row ->
+            require(row.size == 7 && row[0] == "meal")
+            val note = b64Decode(row[6])
+            val factor = row[4].toBigDecimal()
+            Meal(
+                raw = parseMacrosSlash(row[5]),
+                note = note,
+                time = LocalTime.parse(row[2]),
+                factor = factor,
+                isExactWeight = factor.compareTo(BigDecimal.ONE) == 0,
+                id = UUID.fromString(row[1]),
+                zone = ZoneId.of(row[3]),
+            )
+        }
+        require(meals.distinctBy { it.id }.size == meals.size)
+        val factor = head[2].toBigDecimal().also { require(it.signum() > 0) }
+        val target = if (head[3] == "_") null else Target.fromRatio(head[3].toBigDecimal(), parseMacrosSlash(head[4]))
+        return Day(
+            date = LocalDate.parse(head[1]),
+            meals = meals,
+            note = userNote,
+            target = target,
+            factor = factor,
+            isPersisted = true,
+        )
+    }
+}
+
+object ProfileMarkdown {
+
+    fun encodeMeasurements(entries: List<MeasurementEntry>, userNote: String = ""): String = buildString {
+        appendLine("<!-- cpf:measurements-v1 count=${entries.size} -->")
+        appendLine("# 身体实测档案")
+        appendLine()
+        val sorted = entries.sortedByDescending { it.date }
+        if (sorted.isEmpty()) {
+            appendLine("- 暂无记录")
+        } else {
+            for (m in sorted) {
+                val profile = m.toBodyProfile()
+                appendLine("<!-- cpf:measure id=${m.id} date=${m.date} heightCm=${m.heightCm.stripTrailingZeros().toPlainString()} weightKg=${m.weightKg.stripTrailingZeros().toPlainString()} -->")
+                appendLine("- ${m.date} · 身高 ${m.heightCm.display()} cm · 体重 ${m.weightKg.display()} kg · BMI ${profile.bmi.display()}")
+            }
+        }
+        appendLine()
+        appendLine("---")
+        append(userNote)
+    }
+
+    fun decodeMeasurements(text: String): Pair<List<MeasurementEntry>, String> {
+        val split = SplitBoundary.split(text)
+        val list = split.programZone.lines()
+            .mapNotNull { parseKvComment(it, "measure") }
+            .map { kv ->
+                MeasurementEntry(
+                    id = kv["id"] ?: UUID.randomUUID().toString(),
+                    date = LocalDate.parse(requireNotNull(kv["date"])),
+                    heightCm = requireNotNull(kv["heightCm"]).toBigDecimal(),
+                    weightKg = requireNotNull(kv["weightKg"]).toBigDecimal(),
+                )
+            }
+            .distinctBy { it.id }
+            .sortedBy { it.date }
+        return list to split.userNoteZone
+    }
+
+    private fun encodeTargetCompact(t: Target): String =
+        "${t.kcal.stripTrailingZeros().toPlainString()}|${t.quotas.input()}|${t.mode.name}|${t.manualShares?.input() ?: "_"}"
+
+    private fun decodeTargetCompact(raw: String): Target {
+        val parts = raw.split('|')
+        val kcal = parts[0].toBigDecimal()
+        val quotas = parseMacrosSlash(parts[1])
+        val mode = parts.getOrNull(2)?.let(TargetMode::valueOf) ?: TargetMode.FORMULA_RECOMMENDED
+        val shares = parts.getOrNull(3)?.takeIf { it != "_" }?.let(::parseMacrosSlash)
+        return Target(kcal, quotas, mode, shares)
+    }
+
+    fun encodePlans(plans: List<PlanEntry>, userNote: String = ""): String = buildString {
+        appendLine("<!-- cpf:plans-v1 count=${plans.size} -->")
+        appendLine("# 饮食目标与阶段计划历史")
+        appendLine()
+        val sorted = plans.sortedWith(compareByDescending<PlanEntry> { it.effectiveDate }.thenByDescending { it.createdAtEpochMs })
+        if (sorted.isEmpty()) {
+            appendLine("- 暂无计划")
+        } else {
+            for (p in sorted) {
+                appendLine(
+                    "<!-- cpf:plan id=${p.id} effective=${p.effectiveDate} ts=${p.createdAtEpochMs}" +
+                        " gender=${p.gender.name} age=${p.age}" +
+                        " heightCm=${p.heightCm.stripTrailingZeros().toPlainString()}" +
+                        " weightKg=${p.weightKg.stripTrailingZeros().toPlainString()}" +
+                        " phase=${p.phase.name} lift=${p.hasLifting} level=${p.trainingLevel.name}" +
+                        " cardio=${p.weeklyCardioKcal.stripTrailingZeros().toPlainString()}" +
+                        " defDayType=${p.defaultDayType.name} mode=${p.targetMode.name}" +
+                        " cutDef=${p.cuttingDeficitPercent.stripTrailingZeros().toPlainString()}" +
+                        " bulkSur=${p.bulkingSurplusPercent.stripTrailingZeros().toPlainString()}" +
+                        " cutFac=${p.cuttingFactor.stripTrailingZeros().toPlainString()}" +
+                        " bulkFac=${p.bulkingFactor.stripTrailingZeros().toPlainString()}" +
+                        " cutConf=${p.cuttingFactorConfirmed} bulkConf=${p.bulkingFactorConfirmed}" +
+                        " trainT=${encodeTargetCompact(p.trainingTarget)}" +
+                        " restT=${encodeTargetCompact(p.restTarget)}" +
+                        " noLiftT=${encodeTargetCompact(p.noLiftTarget)}" +
+                        " shares=${p.manualRatioShares.input()}" +
+                        " cTrainKg=${p.carbsPerKgTraining.stripTrailingZeros().toPlainString()}" +
+                        " cRestKg=${p.carbsPerKgRest.stripTrailingZeros().toPlainString()}" +
+                        " pKg=${p.proteinPerKg.stripTrailingZeros().toPlainString()}" +
+                        " fatG=${p.manualFatGrams.stripTrailingZeros().toPlainString()}" +
+                        " formulaVer=${p.formulaVersion} -->"
+                )
+                val activeT = p.targetFor(p.activeDayType())
+                appendLine("- ${p.effectiveDate} 生效 · ${p.phase.label} · ${p.targetMode.label} · 默认 ${activeT.kcal.display(0)} kcal（新餐 ×${p.factorFor().display(2)}）")
+            }
+        }
+        appendLine()
+        appendLine("---")
+        append(userNote)
+    }
+
+    fun decodePlans(text: String): Pair<List<PlanEntry>, String> {
+        val split = SplitBoundary.split(text)
+        val list = split.programZone.lines()
+            .mapNotNull { parseKvComment(it, "plan") }
+            .map { kv ->
+                PlanEntry(
+                    id = kv["id"] ?: UUID.randomUUID().toString(),
+                    effectiveDate = LocalDate.parse(requireNotNull(kv["effective"])),
+                    createdAtEpochMs = kv["ts"]?.toLongOrNull() ?: 0L,
+                    gender = kv["gender"]?.let(Gender::valueOf) ?: Gender.MALE,
+                    age = kv["age"]?.toIntOrNull() ?: 26,
+                    heightCm = kv["heightCm"]?.toBigDecimal() ?: BigDecimal("170"),
+                    weightKg = kv["weightKg"]?.toBigDecimal() ?: BigDecimal("68"),
+                    phase = kv["phase"]?.let(Phase::valueOf) ?: Phase.CUTTING,
+                    hasLifting = kv["lift"]?.toBooleanStrictOrNull() ?: true,
+                    trainingLevel = kv["level"]?.let(TrainingLevel::valueOf) ?: TrainingLevel.INTERMEDIATE,
+                    weeklyCardioKcal = kv["cardio"]?.toBigDecimal() ?: BigDecimal.ZERO,
+                    defaultDayType = kv["defDayType"]?.let(DayType::valueOf) ?: DayType.TRAINING,
+                    targetMode = kv["mode"]?.let(TargetMode::valueOf) ?: TargetMode.FORMULA_RECOMMENDED,
+                    cuttingDeficitPercent = kv["cutDef"]?.toBigDecimal() ?: BigDecimal("20"),
+                    bulkingSurplusPercent = kv["bulkSur"]?.toBigDecimal() ?: BigDecimal("5"),
+                    cuttingFactor = kv["cutFac"]?.toBigDecimal() ?: BigDecimal("1.20"),
+                    bulkingFactor = kv["bulkFac"]?.toBigDecimal() ?: BigDecimal("1.20"),
+                    cuttingFactorConfirmed = kv["cutConf"]?.toBooleanStrictOrNull() ?: true,
+                    bulkingFactorConfirmed = kv["bulkConf"]?.toBooleanStrictOrNull() ?: false,
+                    trainingTarget = decodeTargetCompact(requireNotNull(kv["trainT"])),
+                    restTarget = decodeTargetCompact(requireNotNull(kv["restT"])),
+                    noLiftTarget = decodeTargetCompact(requireNotNull(kv["noLiftT"])),
+                    manualRatioShares = kv["shares"]?.let(::parseMacrosSlash) ?: Macros(BigDecimal("5"), BigDecimal("3"), BigDecimal("2")),
+                    carbsPerKgTraining = kv["cTrainKg"]?.toBigDecimal() ?: BigDecimal("2.5"),
+                    carbsPerKgRest = kv["cRestKg"]?.toBigDecimal() ?: BigDecimal("1.9"),
+                    proteinPerKg = kv["pKg"]?.toBigDecimal() ?: BigDecimal("1.5"),
+                    manualFatGrams = kv["fatG"]?.toBigDecimal() ?: BigDecimal("60"),
+                    formulaVersion = kv["formulaVer"] ?: "songsong-1.0",
+                )
+            }
+            .distinctBy { it.id }
+            .sortedWith(compareBy<PlanEntry> { it.effectiveDate }.thenBy { it.createdAtEpochMs })
+        return list to split.userNoteZone
+    }
+
+    fun encodePreferences(prefs: UserPreferences, userNote: String = ""): String = buildString {
+        appendLine(
+            "<!-- cpf:prefs-v1 reminder=${prefs.reminderEnabled}" +
+                " dayOfWeek=${prefs.reminderDayOfWeek}" +
+                " time=${prefs.reminderTime}" +
+                " group=${prefs.historyGroupMode.name}" +
+                " applyQuota=${prefs.applyQuotaInReference}" +
+                " lastRef=${b64Encode(prefs.lastReferencePath)} -->"
+        )
+        appendLine("# 应用偏好设置")
+        appendLine()
+        appendLine("- 每周称重提醒：${if (prefs.reminderEnabled) "开启（周${prefs.reminderDayOfWeek} ${prefs.reminderTime}）" else "关闭"}")
+        appendLine("- 历史记录分组：${prefs.historyGroupMode.label}")
+        appendLine("- 资料库代入配额：${if (prefs.applyQuotaInReference) "开启" else "关闭"}")
+        appendLine()
+        appendLine("---")
+        append(userNote)
+    }
+
+    fun decodePreferences(text: String): Pair<UserPreferences, String> {
+        val split = SplitBoundary.split(text)
+        val kv = split.programZone.lines().firstNotNullOfOrNull { parseKvComment(it, "prefs-v1") } ?: emptyMap()
+        val prefs = UserPreferences(
+            reminderEnabled = kv["reminder"]?.toBooleanStrictOrNull() ?: false,
+            reminderDayOfWeek = kv["dayOfWeek"]?.toIntOrNull()?.coerceIn(1, 7) ?: 1,
+            reminderTime = kv["time"]?.let(LocalTime::parse) ?: LocalTime.of(8, 0),
+            historyGroupMode = kv["group"]?.let(HistoryGroupMode::valueOf) ?: HistoryGroupMode.MONTH,
+            lastReferencePath = kv["lastRef"]?.let(::b64Decode)?.ifBlank { "好人松松/README.md" } ?: "好人松松/README.md",
+            applyQuotaInReference = kv["applyQuota"]?.toBooleanStrictOrNull() ?: true,
+        )
+        return prefs to split.userNoteZone
+    }
+
+    fun encodePrompt(promptText: String, userNote: String = ""): String = buildString {
+        appendLine("<!-- cpf:prompt-v1 prompt=${b64Encode(promptText)} -->")
+        appendLine("# 外部 AI 估餐提示词")
+        appendLine()
+        promptText.lines().forEach { line ->
+            appendLine(if (line.isEmpty()) ">" else "> $line")
+        }
+        appendLine()
+        appendLine("---")
+        append(userNote)
+    }
+
+    fun decodePrompt(text: String): Pair<String, String> {
+        val split = SplitBoundary.split(text)
+        val kv = split.programZone.lines().firstNotNullOfOrNull { parseKvComment(it, "prompt-v1") }
+        val prompt = kv?.get("prompt")?.let(::b64Decode)?.ifBlank { AiPromptDefaults.DEFAULT_PROMPT }
+            ?: AiPromptDefaults.DEFAULT_PROMPT
+        return prompt to split.userNoteZone
+    }
+}

@@ -1,35 +1,63 @@
 package com.cpflogger.app
 
+import android.Manifest
 import android.content.ClipData
 import android.content.ClipboardManager
+import android.os.Build
 import android.os.Bundle
 import android.os.SystemClock
 import androidx.activity.ComponentActivity
+import androidx.activity.compose.BackHandler
+import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
 import androidx.activity.enableEdgeToEdge
-import androidx.lifecycle.ViewModelProvider
-import androidx.compose.foundation.*
+import androidx.activity.result.contract.ActivityResultContracts
+import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.items
+import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
+import androidx.compose.material.icons.Icons
+import androidx.compose.material.icons.filled.Menu
+import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.hapticfeedback.HapticFeedbackType
+import androidx.compose.ui.platform.LocalConfiguration
+import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
+import androidx.lifecycle.ViewModelProvider
 import com.cpflogger.app.domain.*
+import com.cpflogger.app.ui.components.*
+import com.cpflogger.app.ui.navigation.CpfDrawerContent
+import com.cpflogger.app.ui.screens.ReferenceScreen
+import com.cpflogger.app.ui.screens.SettingsScreen
+import com.cpflogger.app.ui.screens.StatsScreen
+import com.cpflogger.app.ui.sheets.*
+import com.cpflogger.app.ui.theme.CpfTheme
 import kotlinx.coroutines.delay
 import kotlinx.coroutines.launch
+import java.math.BigDecimal
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 import java.util.Locale
 
-private const val prompt = "请根据照片或描述估算整顿饭实际吃下的碳水化合物、蛋白质和脂肪克数。考虑份量、烹调方式、酱汁和隐形用油。每项给一个最可能的原始估计，不额外上调。只输出一行，格式为 60/30/10 #牛肉饭。"
+private enum class ActiveSheet {
+    NONE,
+    QUICK_SETUP,
+    MEAL_INPUT,
+    EDIT_TARGET,
+    EDIT_FACTOR,
+    RECORD_WEIGHT,
+    HISTORY_PASTE_TIME,
+}
+
 internal fun nowTime(): LocalTime = LocalTime.now().withSecond(0).withNano(0)
 
 class MainActivity : ComponentActivity() {
@@ -38,121 +66,754 @@ class MainActivity : ComponentActivity() {
         enableEdgeToEdge()
         val model = ViewModelProvider(this)[DayModel::class.java]
         val clipboard = getSystemService(ClipboardManager::class.java)
+        val openMeasurementOnLaunch = intent?.getBooleanExtra("open_measurement", false) == true
+
         setContent {
-            val colors = if (isSystemInDarkTheme()) darkColorScheme(primary = Color(0xff6cd69d), background = Color(0xff0f1713), surface = Color(0xff16221c), primaryContainer = Color(0xff0f5232))
-                else lightColorScheme(primary = Color(0xff21784e), background = Color(0xfff6fbf7), surface = Color.White, primaryContainer = Color(0xffd3f3e0), onPrimaryContainer = Color(0xff0a3820))
-            MaterialTheme(colorScheme = colors) {
-                Diary(model, { clipboard.primaryClip?.let { if (it.itemCount > 0) it.getItemAt(0).text?.toString() else null }.orEmpty() },
-                    { clipboard.setPrimaryClip(ClipData.newPlainText("估餐提示词", prompt)) })
+            CpfTheme {
+                CpfAppRoot(
+                    model = model,
+                    openMeasurementInitially = openMeasurementOnLaunch,
+                    readClipboardOnce = {
+                        clipboard.primaryClip?.let {
+                            if (it.itemCount > 0) it.getItemAt(0).text?.toString() else null
+                        }.orEmpty()
+                    },
+                    writeClipboard = { label, content ->
+                        clipboard.setPrimaryClip(ClipData.newPlainText(label, content))
+                    },
+                )
             }
         }
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
-private fun Diary(model: DayModel, clipboard: () -> String, copyPrompt: () -> Unit) {
-    val page by model.page.collectAsState()
-    val busy by model.busy.collectAsState()
-    val error by model.error.collectAsState()
-    var sheet by rememberSaveable { mutableStateOf("") }
-    var seed by rememberSaveable { mutableStateOf("") }
-    var editing by rememberSaveable { mutableStateOf("") }
-    var lastPaste by remember { mutableStateOf("") }
-    var lastTime by remember { mutableLongStateOf(-10000L) }
-    val snack = remember { SnackbarHostState() }
+private fun CpfAppRoot(
+    model: DayModel,
+    openMeasurementInitially: Boolean,
+    readClipboardOnce: () -> String,
+    writeClipboard: (String, String) -> Unit,
+) {
+    val state by model.state.collectAsState()
+    val haptic = LocalHapticFeedback.current
     val scope = rememberCoroutineScope()
-    fun feedback(text: String, action: String? = null, onClick: () -> Unit = {}) {
-        snack.currentSnackbarData?.dismiss()
-        scope.launch { if (snack.showSnackbar(text, action, duration = SnackbarDuration.Short) == SnackbarResult.ActionPerformed) onClick() }
+    val snackHost = remember { SnackbarHostState() }
+    val drawerState = rememberDrawerState(DrawerValue.Closed)
+    val screenWidthDp = LocalConfiguration.current.screenWidthDp
+    val isWideTablet = screenWidthDp >= 840
+
+    var activeSheet by rememberSaveable {
+        mutableStateOf(if (openMeasurementInitially) ActiveSheet.RECORD_WEIGHT else ActiveSheet.NONE)
     }
-    LaunchedEffect(sheet) {
+    var mealSeed by rememberSaveable { mutableStateOf("") }
+    var editingMealId by rememberSaveable { mutableStateOf("") }
+    var pendingHistoryPasteParsed by remember { mutableStateOf<Parsed?>(null) }
+    var historyPasteTimeText by rememberSaveable { mutableStateOf("12:00") }
+    var lastPastedText by remember { mutableStateOf("") }
+    var lastPastedClock by remember { mutableLongStateOf(-20_000L) }
+
+    fun showFeedback(message: String, actionLabel: String? = null, onAction: () -> Unit = {}) {
+        snackHost.currentSnackbarData?.dismiss()
+        scope.launch {
+            val res = snackHost.showSnackbar(
+                message = message,
+                actionLabel = actionLabel,
+                duration = SnackbarDuration.Short,
+            )
+            if (res == SnackbarResult.ActionPerformed) onAction()
+        }
+    }
+
+    val exportLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            model.exportToFolder(uri) { msg -> showFeedback(msg) }
+        }
+    }
+    val importLauncher = rememberLauncherForActivityResult(ActivityResultContracts.OpenDocumentTree()) { uri ->
+        if (uri != null) {
+            model.importFromFolder(uri) { msg -> showFeedback(msg) }
+        }
+    }
+    val notifPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { _ -> }
+
+    // Safe midnight auto-rollover only when idle on Today page with no open sheet
+    var observedToday by remember { mutableStateOf(LocalDate.now()) }
+    LaunchedEffect(activeSheet, state.route, state.selectedDate) {
         while (true) {
-            val today = LocalDate.now()
-            if ((sheet.isEmpty() || model.page.value == null) && model.page.value?.date != today && model.error.value.isEmpty()) model.open(today)
-            delay(1000)
-        }
-    }
-    val day = page
-    if (day == null) {
-        Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-            if (error.isEmpty()) CircularProgressIndicator() else Button({ model.open(LocalDate.now()) }) { Text("$error 重试") }
-        }
-        return
-    }
-    fun saveMeal(meal: Meal) {
-        val previous = day.meals.find { it.id == meal.id }
-        model.commit(day.date, { it.put(meal) }) {
-            sheet = ""
-            feedback("已记入 ${meal.time} · ${meal.adjusted.kcal.display(0)} kcal", "撤销") {
-                model.commit(day.date, { current -> if (previous != null) current.put(previous) else current.copy(meals = current.meals.filterNot { it.id == meal.id }) }) {}
-            }
-        }
-    }
-    Scaffold(snackbarHost = { SnackbarHost(snack) }, bottomBar = {
-        Row(Modifier.fillMaxWidth().navigationBarsPadding().padding(horizontal = 20.dp, vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(8.dp, Alignment.CenterHorizontally)) {
-            Button(enabled = !busy, onClick = {
-                seed = clipboard(); editing = ""
-                val parsed = parseMeal(seed)
-                if (parsed == null) sheet = "meal" else {
-                    val meal = Meal(parsed.raw, parsed.note, nowTime(), day.factor)
-                    val clock = SystemClock.elapsedRealtime()
-                    if (lastPaste == seed && clock - lastTime < 10000) feedback("刚才记过这一顿啦", "再记一份") { saveMeal(meal) }
-                    else { lastTime = clock; lastPaste = seed; saveMeal(meal) }
+            val realToday = LocalDate.now()
+            if (realToday != observedToday) {
+                val wasOnPreviousToday = state.selectedDate == observedToday
+                observedToday = realToday
+                if (wasOnPreviousToday && state.route == MainRoute.DAY && activeSheet == ActiveSheet.NONE) {
+                    model.openDate(realToday, switchToDayRoute = false)
                 }
-            }) { Text("＋ 智能粘贴") }
-            FilledTonalButton(enabled = !busy, onClick = { editing = ""; seed = ""; sheet = "meal" }) { Text("＋ 手动输入") }
-        }
-    }) { insets ->
-        LazyColumn(Modifier.fillMaxSize().padding(insets), contentPadding = PaddingValues(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            item { Text(day.date.format(DateTimeFormatter.ofPattern("M月d日 EEEE", Locale.CHINA)), style = MaterialTheme.typography.headlineSmall, fontWeight = FontWeight.Bold) }
-            item { Summary(day, { sheet = "goal" }, { sheet = "factor" }) }
-            item { Text("用餐记录 · ${day.meals.size} 餐", style = MaterialTheme.typography.titleMedium) }
-            if (day.meals.isEmpty()) item { Text("今天还没记饭菜呢。可以直接输三个克数，也可以复制 AI 的估算。") }
-            items(day.meals, key = { it.id.toString() }) { meal ->
-                MealCard(day, meal, { editing = meal.id.toString(); seed = meal.raw.input() + if (meal.note.isBlank()) "" else " #${meal.note}"; sheet = "meal" }, {
-                    model.commit(day.date, { current -> current.copy(meals = current.meals.filterNot { it.id == meal.id }) }) {
-                        feedback("已删除 ${meal.time} 的记录", "撤销") { model.commit(day.date, { it.put(meal) }) {} }
-                    }
-                })
             }
-            item { HorizontalDivider(); TextButton({ sheet = "note" }) { Text("自由备注 · 编辑") }; Text(day.note.ifBlank { "今天有什么想记下来的？" }) }
-            item { TextButton({ copyPrompt(); feedback("提示词已复制，可以发给常用的 AI 了。") }) { Text("复制估餐提示词") } }
-            if (error.isNotBlank()) item { Text(error) }
+            delay(2_000L)
         }
     }
-    if (sheet.isNotEmpty()) Editor(sheet, seed, day, day.meals.find { it.id.toString() == editing }, busy, error, { sheet = "" }, ::saveMeal) { change ->
-        model.commit(day.date, change) { sheet = ""; feedback("已保存") }
+
+    BackHandler(enabled = drawerState.isOpen || state.route != MainRoute.DAY) {
+        if (drawerState.isOpen) {
+            scope.launch { drawerState.close() }
+        } else if (state.route == MainRoute.REFERENCE && state.refReturnRoute != null) {
+            model.navigate(state.refReturnRoute!!)
+        } else {
+            model.navigate(MainRoute.DAY)
+        }
+    }
+
+    val drawerComposable: @Composable () -> Unit = {
+        CpfDrawerContent(
+            currentRoute = state.route,
+            selectedDate = state.selectedDate,
+            summaries = state.summaries,
+            groupMode = state.preferences.historyGroupMode,
+            onChangeGroupMode = { g -> model.updatePreferences({ it.copy(historyGroupMode = g) }) },
+            onSelectToday = {
+                scope.launch { drawerState.close() }
+                model.openDate(LocalDate.now(), switchToDayRoute = true)
+            },
+            onSelectStats = {
+                scope.launch { drawerState.close() }
+                model.navigate(MainRoute.STATS)
+            },
+            onSelectReference = {
+                scope.launch { drawerState.close() }
+                model.navigate(MainRoute.REFERENCE)
+            },
+            onSelectSettings = {
+                scope.launch { drawerState.close() }
+                model.navigate(MainRoute.SETTINGS)
+            },
+            onSelectHistoryDate = { d ->
+                scope.launch { drawerState.close() }
+                model.openDate(d, switchToDayRoute = true)
+            },
+            onCopyPrompt = {
+                writeClipboard("AI估餐提示词", state.aiPrompt)
+                scope.launch { drawerState.close() }
+                showFeedback("提示词已复制！去豆包/千问发照片，或存进输入法快捷短语吧")
+            },
+        )
+    }
+
+    val mainScaffold: @Composable () -> Unit = {
+        val day = state.day
+        val dateTitleFmt = remember { DateTimeFormatter.ofPattern("M月d日 EEEE", Locale.CHINA) }
+
+        fun commitMealWithUndo(targetDay: Day, meal: Meal) {
+            val prevMeal = targetDay.meals.find { it.id == meal.id }
+            model.commitDay(targetDay.date, { it.put(meal) }) {
+                activeSheet = ActiveSheet.NONE
+                haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
+                val factorHint = if (meal.isExactWeight || meal.factor.compareTo(BigDecimal.ONE) == 0) {
+                    "按原值"
+                } else {
+                    "含 ×${meal.factor.display(2)} 修正"
+                }
+                showFeedback(
+                    message = "已记入 ${meal.time} · ${meal.adjusted.kcal.display(0)} kcal（$factorHint）",
+                    actionLabel = "撤销",
+                ) {
+                    model.commitDay(targetDay.date, { cur ->
+                        if (prevMeal != null) cur.put(prevMeal)
+                        else cur.copy(meals = cur.meals.filterNot { it.id == meal.id })
+                    })
+                }
+            }
+        }
+
+        Scaffold(
+            snackbarHost = { SnackbarHost(snackHost) },
+            topBar = {
+                TopAppBar(
+                    colors = TopAppBarDefaults.topAppBarColors(
+                        containerColor = MaterialTheme.colorScheme.background,
+                    ),
+                    navigationIcon = {
+                        if (!isWideTablet) {
+                            IconButton(onClick = { scope.launch { drawerState.open() } }) {
+                                Icon(Icons.Default.Menu, contentDescription = "打开菜单")
+                            }
+                        }
+                    },
+                    title = {
+                        val titleText = when (state.route) {
+                            MainRoute.DAY -> {
+                                val base = state.selectedDate.format(dateTitleFmt)
+                                if (state.isToday) "$base · 今天" else base
+                            }
+                            MainRoute.STATS -> "统计与打卡"
+                            MainRoute.REFERENCE -> "好人松松饮食指南"
+                            MainRoute.SETTINGS -> "设置与目标"
+                        }
+                        Text(
+                            text = titleText,
+                            style = MaterialTheme.typography.titleLarge,
+                            maxLines = 1,
+                        )
+                    },
+                    actions = {
+                        if (state.route == MainRoute.DAY && !state.isToday) {
+                            FilledTonalButton(
+                                onClick = { model.openDate(LocalDate.now(), switchToDayRoute = true) },
+                                shape = CircleShape,
+                                contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
+                            ) {
+                                Text("回到今天")
+                            }
+                        }
+                        if (state.route == MainRoute.REFERENCE && state.refReturnRoute != null) {
+                            TextButton(onClick = { model.navigate(state.refReturnRoute!!) }) {
+                                Text("返回上一页")
+                            }
+                        }
+                        if (state.route != MainRoute.REFERENCE) {
+                            IconButton(
+                                onClick = {
+                                    model.navigate(MainRoute.REFERENCE)
+                                }
+                            ) {
+                                Icon(Icons.Default.Search, contentDescription = "搜索指南与食物定量")
+                            }
+                        }
+                    },
+                )
+            },
+            bottomBar = {
+                if (state.route == MainRoute.DAY && day != null) {
+                    DualAddBottomBar(
+                        enabled = !state.busy,
+                        onSmartPaste = {
+                            val clip = readClipboardOnce()
+                            val parsed = parseMeal(clip)
+                            if (parsed == null) {
+                                mealSeed = clip
+                                editingMealId = ""
+                                activeSheet = ActiveSheet.MEAL_INPUT
+                            } else {
+                                val nowClock = SystemClock.elapsedRealtime()
+                                if (clip == lastPastedText && nowClock - lastPastedClock < 10_000L) {
+                                    showFeedback("刚才已经记过这一顿啦", "再记一份") {
+                                        val meal = Meal(parsed.raw, parsed.note, nowTime(), day.factor)
+                                        commitMealWithUndo(day, meal)
+                                    }
+                                } else if (!state.isToday) {
+                                    pendingHistoryPasteParsed = parsed
+                                    historyPasteTimeText = "12:00"
+                                    activeSheet = ActiveSheet.HISTORY_PASTE_TIME
+                                } else {
+                                    lastPastedText = clip
+                                    lastPastedClock = nowClock
+                                    val meal = Meal(parsed.raw, parsed.note, nowTime(), day.factor)
+                                    commitMealWithUndo(day, meal)
+                                }
+                            }
+                        },
+                        onManualInput = {
+                            mealSeed = ""
+                            editingMealId = ""
+                            activeSheet = ActiveSheet.MEAL_INPUT
+                        },
+                    )
+                }
+            },
+        ) { innerPadding ->
+            Box(
+                Modifier
+                    .fillMaxSize()
+                    .padding(innerPadding),
+                contentAlignment = Alignment.TopCenter,
+            ) {
+                Box(Modifier.widthIn(max = 680.dp).fillMaxSize()) {
+                    when (state.route) {
+                        MainRoute.DAY -> {
+                            if (day == null) {
+                                Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
+                                    CircularProgressIndicator()
+                                }
+                            } else {
+                                DayPageContent(
+                                    day = day,
+                                    state = state,
+                                    onQuickSetupClick = { activeSheet = ActiveSheet.QUICK_SETUP },
+                                    onRecordWeightClick = { activeSheet = ActiveSheet.RECORD_WEIGHT },
+                                    onEditTargetClick = { activeSheet = ActiveSheet.EDIT_TARGET },
+                                    onSwitchDayType = { newDt ->
+                                        model.switchDayTypeOnCurrentDay(newDt) {
+                                            showFeedback("已切换当日为「${newDt.label}」配额")
+                                        }
+                                    },
+                                    onEditFactorClick = { activeSheet = ActiveSheet.EDIT_FACTOR },
+                                    onOpenCalcBasis = {
+                                        model.openReference(
+                                            path = "好人松松/计算依据/公式与口径对照.md",
+                                            anchor = "macro-split",
+                                            fromRoute = MainRoute.DAY,
+                                        )
+                                    },
+                                    onSelectDate = { d -> model.openDate(d, switchToDayRoute = true) },
+                                    onAcceptWeightSuggestion = {
+                                        model.acceptWeightGoalSuggestion {
+                                            showFeedback("已换用新体重对应的推荐热量目标")
+                                        }
+                                    },
+                                    onDismissWeightSuggestion = { model.dismissWeightGoalSuggestion() },
+                                    onEditMeal = { m ->
+                                        editingMealId = m.id.toString()
+                                        mealSeed = m.raw.input() + if (m.note.isBlank()) "" else " #${m.note}"
+                                        activeSheet = ActiveSheet.MEAL_INPUT
+                                    },
+                                    onToggleExactMeal = { m ->
+                                        val nextExact = m.factor.compareTo(BigDecimal.ONE) != 0
+                                        val nextFactor = if (nextExact) BigDecimal.ONE else day.factor
+                                        model.commitDay(day.date, { cur ->
+                                            cur.put(m.copy(factor = nextFactor, isExactWeight = nextExact))
+                                        }) {
+                                            showFeedback(if (nextExact) "已改为按原值 ×1.00" else "已恢复为 ×${day.factor.display(2)}")
+                                        }
+                                    },
+                                    onDeleteMeal = { m ->
+                                        model.commitDay(day.date, { cur ->
+                                            cur.copy(meals = cur.meals.filterNot { it.id == m.id })
+                                        }) {
+                                            val title = m.note.ifBlank { "餐次" }
+                                            showFeedback(
+                                                "已删除 ${m.time} $title（${m.adjusted.kcal.display(0)} kcal）",
+                                                "撤销",
+                                            ) {
+                                                model.commitDay(day.date, { it.put(m) })
+                                            }
+                                        }
+                                    },
+                                    onSaveNote = { newNote ->
+                                        model.commitDay(day.date, { it.copy(note = newNote) }) {
+                                            showFeedback("自由备注已保存")
+                                        }
+                                    },
+                                    onCopyPrompt = {
+                                        writeClipboard("AI估餐提示词", state.aiPrompt)
+                                        showFeedback("提示词已复制！去豆包/千问发照片，或存进输入法快捷短语吧")
+                                    },
+                                )
+                            }
+                        }
+
+                        MainRoute.STATS -> {
+                            StatsScreen(
+                                day = day,
+                                summaries = state.summaries,
+                                measurements = state.measurements,
+                                onSelectDate = { d -> model.openDate(d, switchToDayRoute = true) },
+                            )
+                        }
+
+                        MainRoute.REFERENCE -> {
+                            ReferenceScreen(
+                                doc = state.currentRefDoc,
+                                anchor = state.currentRefAnchor,
+                                activePlan = state.activePlan,
+                                currentDayTarget = day?.target,
+                                latestWeightKg = state.latestBody?.weightKg,
+                                applyQuota = state.preferences.applyQuotaInReference,
+                                searchQuery = state.refSearchQuery,
+                                searchHits = state.refSearchHits,
+                                onSearchQueryChange = model::searchReference,
+                                onOpenSheet = { path, anchor -> model.openReference(path, anchor) },
+                                onToggleApplyQuota = { enabled ->
+                                    model.updatePreferences({ it.copy(applyQuotaInReference = enabled) })
+                                },
+                                onSaveReferenceNote = { note ->
+                                    state.currentRefDoc?.meta?.path?.let { p ->
+                                        model.saveReferenceNote(p, note) {
+                                            showFeedback("资料页批注已保存")
+                                        }
+                                    }
+                                },
+                                onApplyWeeklyCardio = { weeklyKcal ->
+                                    model.applyCardioWeeklyKcal(weeklyKcal) {
+                                        showFeedback("已将每周 ${weeklyKcal.toPlainString()} kcal 有氧消耗同步到你的计划！")
+                                    }
+                                },
+                            )
+                        }
+
+                        MainRoute.SETTINGS -> {
+                            SettingsScreen(
+                                activePlan = state.activePlan,
+                                latestBody = state.latestBody,
+                                preferences = state.preferences,
+                                aiPrompt = state.aiPrompt,
+                                onSavePlan = { newPlan, recBody, promptFirstPhase ->
+                                    model.saveFullPlan(
+                                        plan = newPlan,
+                                        recordBodyMeasurement = recBody,
+                                        applyToCurrentToday = true,
+                                        promptFirstPhaseFactor = promptFirstPhase,
+                                    ) {
+                                        showFeedback("设置与目标已保存")
+                                    }
+                                },
+                                onCopyPrompt = { p ->
+                                    writeClipboard("AI估餐提示词", p)
+                                    showFeedback("提示词已复制！去豆包/千问发照片，或存进输入法快捷短语吧")
+                                },
+                                onSavePrompt = { p ->
+                                    model.saveAiPrompt(p) { showFeedback("自定义提示词已保存") }
+                                },
+                                onUpdatePreferences = { transform ->
+                                    model.updatePreferences(transform)
+                                },
+                                onOpenCardioSheet = {
+                                    model.openReference(
+                                        path = "好人松松/有氧/16-有氧热量消耗.md",
+                                        anchor = null,
+                                        fromRoute = MainRoute.SETTINGS,
+                                    )
+                                },
+                                onOpenCalcBasis = {
+                                    model.openReference(
+                                        path = "好人松松/计算依据/公式与口径对照.md",
+                                        anchor = "bmr-tdee",
+                                        fromRoute = MainRoute.SETTINGS,
+                                    )
+                                },
+                                onRequestExport = { exportLauncher.launch(null) },
+                                onRequestImport = { importLauncher.launch(null) },
+                                onRequestNotificationPermissionIfNeeded = {
+                                    if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.TIRAMISU) {
+                                        notifPermLauncher.launch(Manifest.permission.POST_NOTIFICATIONS)
+                                    }
+                                },
+                            )
+                        }
+                    }
+                }
+            }
+        }
+
+        // ==================== Bottom Sheets & Dialogs ====================
+        if (activeSheet == ActiveSheet.QUICK_SETUP) {
+            QuickSetupBottomSheet(
+                existingPlan = state.activePlan,
+                existingBody = state.latestBody,
+                onDismiss = { activeSheet = ActiveSheet.NONE },
+                onSavePlan = { plan ->
+                    model.saveFullPlan(plan, recordBodyMeasurement = true, applyToCurrentToday = true) {
+                        activeSheet = ActiveSheet.NONE
+                        showFeedback("🎉 一键设置完成！每日热量与碳蛋脂配额已生效")
+                    }
+                },
+            )
+        }
+
+        if (activeSheet == ActiveSheet.MEAL_INPUT && day != null) {
+            MealInputBottomSheet(
+                day = day,
+                initialText = mealSeed,
+                editingMeal = day.meals.find { it.id.toString() == editingMealId },
+                clipboardReader = readClipboardOnce,
+                onCopyPrompt = {
+                    writeClipboard("AI估餐提示词", state.aiPrompt)
+                    showFeedback("提示词已复制！去豆包/千问发照片，或存进输入法快捷短语吧")
+                },
+                onDismiss = { activeSheet = ActiveSheet.NONE },
+                onSave = { meal -> commitMealWithUndo(day, meal) },
+            )
+        }
+
+        if (activeSheet == ActiveSheet.EDIT_TARGET && day != null) {
+            EditDayTargetSheet(
+                day = day,
+                activePlan = state.activePlan,
+                onDismiss = { activeSheet = ActiveSheet.NONE },
+                onSaveTarget = { newTarget ->
+                    model.saveDayTargetWithBoundary(newTarget) {
+                        activeSheet = ActiveSheet.NONE
+                        showFeedback("目标配额已更新")
+                    }
+                },
+            )
+        }
+
+        if (activeSheet == ActiveSheet.EDIT_FACTOR && day != null) {
+            FirstPhaseCoefficientSheet(
+                phase = day.phase ?: state.activePlan?.phase ?: Phase.CUTTING,
+                currentFactor = day.factor,
+                onDismiss = { activeSheet = ActiveSheet.NONE },
+                onConfirm = { newFactor ->
+                    model.updateNewMealFactor(newFactor) {
+                        activeSheet = ActiveSheet.NONE
+                        showFeedback("新餐修正系数已设为 ×${newFactor.display(2)}（已记餐次保持不变）")
+                    }
+                },
+            )
+        }
+
+        state.pendingFirstPhaseSheet?.let { firstPhase ->
+            FirstPhaseCoefficientSheet(
+                phase = firstPhase,
+                currentFactor = state.activePlan?.factorFor(firstPhase) ?: BigDecimal("1.20"),
+                onDismiss = { model.dismissFirstPhaseFactor() },
+                onConfirm = { chosen ->
+                    model.confirmFirstPhaseFactor(firstPhase, chosen) {
+                        showFeedback("${firstPhase.label}期修正系数已设为 ×${chosen.display(2)}")
+                    }
+                },
+            )
+        }
+
+        if (activeSheet == ActiveSheet.RECORD_WEIGHT) {
+            RecordMeasurementSheet(
+                latestMeasurement = state.measurements.maxByOrNull { it.date },
+                fallbackBody = state.latestBody,
+                onDismiss = { activeSheet = ActiveSheet.NONE },
+                onSave = { h, w ->
+                    model.recordBodyMeasurement(h, w) {
+                        activeSheet = ActiveSheet.NONE
+                        showFeedback("已更新身高体重（BMI ${BodyProfile(h, w, LocalDate.now()).bmi.display()}）")
+                    }
+                },
+            )
+        }
+
+        if (activeSheet == ActiveSheet.HISTORY_PASTE_TIME && day != null && pendingHistoryPasteParsed != null) {
+            val parsedTime = runCatching {
+                val p = historyPasteTimeText.trim().split(':', '：')
+                if (p.size == 2) LocalTime.of(p[0].toInt(), p[1].toInt()) else null
+            }.getOrNull()
+            AlertDialog(
+                onDismissRequest = { activeSheet = ActiveSheet.NONE },
+                title = { Text("补记 ${day.date} 的用餐时间") },
+                text = {
+                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text("已识别：${pendingHistoryPasteParsed!!.raw.displaySlash()} g ${pendingHistoryPasteParsed!!.note}")
+                        OutlinedTextField(
+                            value = historyPasteTimeText,
+                            onValueChange = { historyPasteTimeText = it },
+                            label = { Text("那天几点吃的？(HH:mm)") },
+                            singleLine = true,
+                        )
+                    }
+                },
+                confirmButton = {
+                    Button(
+                        enabled = parsedTime != null,
+                        onClick = {
+                            val p = pendingHistoryPasteParsed!!
+                            val meal = Meal(p.raw, p.note, parsedTime!!, day.factor)
+                            commitMealWithUndo(day, meal)
+                        },
+                    ) { Text("确定补记") }
+                },
+                dismissButton = {
+                    TextButton(onClick = { activeSheet = ActiveSheet.NONE }) { Text("取消") }
+                },
+            )
+        }
+
+        state.pendingConflicts.firstOrNull()?.let { conflict ->
+            ImportConflictDialog(
+                conflict = conflict,
+                totalRemaining = state.pendingConflicts.size,
+                onResolve = { useImported -> model.resolveImportConflict(conflict, useImported) },
+            )
+        }
+
+        if (state.tamperedNoticeDates.isNotEmpty()) {
+            val firstDate = state.tamperedNoticeDates.first()
+            AlertDialog(
+                onDismissRequest = { model.dismissTamperedNotice(null) },
+                title = { Text("有 ${state.tamperedNoticeDates.size} 篇日记的上方数据区格式变了") },
+                text = {
+                    Text("$firstDate.md 分界线「---」上方的自动计算区好像被外部改过。我们已经完整保留了你下方的自由笔记，需要改餐次可以直接在日页里点一点哦。")
+                },
+                confirmButton = {
+                    Button(onClick = { model.dismissTamperedNotice(firstDate) }) {
+                        Text("知道了，去看看那天")
+                    }
+                },
+            )
+        }
+    }
+
+    if (isWideTablet) {
+        PermanentNavigationDrawer(
+            drawerContent = drawerComposable,
+            content = mainScaffold,
+        )
+    } else {
+        ModalNavigationDrawer(
+            drawerState = drawerState,
+            drawerContent = drawerComposable,
+            content = mainScaffold,
+        )
     }
 }
 
 @Composable
-private fun Summary(day: Day, goal: () -> Unit, factor: () -> Unit) {
-    var expanded by rememberSaveable { mutableStateOf(false) }
-    Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = RoundedCornerShape(20.dp)) {
-        Column(Modifier.fillMaxWidth().padding(18.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            Text("今日已摄入", style = MaterialTheme.typography.labelLarge)
-            Text("${day.total.kcal.display(0)} kcal", style = MaterialTheme.typography.displaySmall.copy(fontFeatureSettings = "tnum"), fontWeight = FontWeight.Bold)
-            val target = day.target
-            Text(if (target == null) "还没设目标，也可以先记餐。" else "目标 ${target.kcal.display(0)} kcal · ${percent(day.total.kcal, target.kcal)}")
-            if (target != null && day.total.kcal > target.kcal) Text("比今日目标多 ${(day.total.kcal - target.kcal).display(0)} kcal", color = if (isSystemInDarkTheme()) Color(0xfff4a259) else Color(0xff8a480e))
-            Text("实际供能比 ${day.total.ratio} · 目标 ${target?.let { energyRatio(it.shares.grams) } ?: "—"}")
-            if (expanded) nutrients.forEachIndexed { i, name -> Text("$name ${day.total.grams[i].display()} / ${target?.quota?.get(i)?.display() ?: "—"} g · ${percent(day.total.grams[i], target?.quota?.get(i))}") }
-            Row { TextButton({ expanded = !expanded }) { Text(if (expanded) "收起" else "看克数") }; TextButton(goal) { Text("改目标") }; TextButton(factor) { Text("新餐 ×${day.factor}") } }
+private fun DayPageContent(
+    day: Day,
+    state: AppUiState,
+    onQuickSetupClick: () -> Unit,
+    onRecordWeightClick: () -> Unit,
+    onEditTargetClick: () -> Unit,
+    onSwitchDayType: (DayType) -> Unit,
+    onEditFactorClick: () -> Unit,
+    onOpenCalcBasis: () -> Unit,
+    onSelectDate: (LocalDate) -> Unit,
+    onAcceptWeightSuggestion: () -> Unit,
+    onDismissWeightSuggestion: () -> Unit,
+    onEditMeal: (Meal) -> Unit,
+    onToggleExactMeal: (Meal) -> Unit,
+    onDeleteMeal: (Meal) -> Unit,
+    onSaveNote: (String) -> Unit,
+    onCopyPrompt: () -> Unit,
+) {
+    LazyColumn(
+        modifier = Modifier
+            .fillMaxSize()
+            .imePadding(),
+        contentPadding = PaddingValues(
+            start = 16.dp,
+            end = 16.dp,
+            top = 8.dp,
+            bottom = 112.dp,
+        ),
+        verticalArrangement = Arrangement.spacedBy(12.dp),
+    ) {
+        // 1. Top Red Quick-Setup Capsule + Live Height/Weight/BMI Bar!
+        item(key = "top_quick_bar") {
+            QuickSetupRedBanner(
+                hasSetup = !state.needsQuickSetup,
+                body = day.body ?: state.latestBody,
+                onQuickSetupClick = onQuickSetupClick,
+                onBodyPillClick = onRecordWeightClick,
+            )
         }
-    }
-}
 
-@Composable
-private fun MealCard(day: Day, meal: Meal, edit: () -> Unit, delete: () -> Unit) {
-    var expanded by rememberSaveable { mutableStateOf(false) }
-    Surface(onClick = { expanded = !expanded }, shape = RoundedCornerShape(16.dp), tonalElevation = 1.dp) {
-        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(5.dp)) {
-            Text("${meal.time}   ${meal.adjusted.kcal.display(0)} kcal   ${meal.note}", style = MaterialTheme.typography.titleMedium)
-            Text(day.portions(meal), style = MaterialTheme.typography.bodyMedium)
-            if (expanded) {
-                Text("原始 ${meal.raw.input()} g（${meal.raw.kcal.display(0)} kcal）× ${meal.factor} · 供能比 ${meal.adjusted.ratio}")
-                day.details(meal).forEach { Text(it, style = MaterialTheme.typography.bodyMedium) }
-                Row { TextButton(edit) { Text("编辑") }; TextButton(delete) { Text("删除") } }
+        // Gentle Weight Update Goal Suggestion Card (Spec D4)
+        state.pendingWeightSuggestion?.let { sug ->
+            item(key = "weight_suggestion") {
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer,
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                        Text(
+                            text = "体重已更新为 ${sug.newBody.weightKg.display()} kg（BMI ${sug.newBody.bmi.display()}）",
+                            style = MaterialTheme.typography.titleMedium,
+                            fontWeight = FontWeight.Bold,
+                        )
+                        val deltaWord = if (sug.diffKcal.signum() < 0) "少 ${sug.diffKcal.abs().toPlainString()}" else "多 ${sug.diffKcal.toPlainString()}"
+                        Text(
+                            text = "按新体重算，建议${sug.dayType.label}目标从 ${sug.oldKcal.toPlainString()} 微调到 ${sug.newKcal.toPlainString()} kcal（$deltaWord kcal）。要现在换用新目标吗？",
+                            style = MaterialTheme.typography.bodyMedium,
+                        )
+                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                            OutlinedButton(onClick = onDismissWeightSuggestion) { Text("先不改目标") }
+                            Button(onClick = onAcceptWeightSuggestion) { Text("换用新目标") }
+                        }
+                    }
+                }
+            }
+        }
+
+        // 2. Day Summary Card
+        item(key = "summary_card") {
+            DaySummaryCard(
+                day = day,
+                body = day.body ?: state.latestBody,
+                hasLifting = state.activePlan?.hasLifting ?: true,
+                onEditTargetClick = onEditTargetClick,
+                onSwitchDayType = onSwitchDayType,
+                onFactorClick = onEditFactorClick,
+                onBodyClick = onRecordWeightClick,
+                onCalcBasisClick = onOpenCalcBasis,
+            )
+        }
+
+        // 3. 7-Day Calorie Sparkline
+        item(key = "sparkline") {
+            SevenDayCalorieSparkline(
+                points = state.sevenDayPoints,
+                selectedDate = state.selectedDate,
+                onSelectDate = onSelectDate,
+            )
+        }
+
+        // 4. Meal List Section
+        item(key = "meals_header") {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(
+                    text = "用餐记录 · ${day.meals.size} 餐",
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                )
+                TextButton(onClick = onCopyPrompt) {
+                    Text("📋 复制 AI 估餐提示词")
+                }
+            }
+        }
+
+        if (day.meals.isEmpty()) {
+            item(key = "empty_meals") {
+                Surface(
+                    color = MaterialTheme.colorScheme.surface,
+                    shape = RoundedCornerShape(16.dp),
+                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                        if (state.isToday) {
+                            Text("今天还没记饭菜呢 🥗", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text(
+                                "拍张照发给常用的 AI，点一下代码块右上角复制，回到这里点下方「＋ 智能粘贴」就能 1 秒记一笔。",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        } else {
+                            Text("这一天没有饮食记录", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                            Text(
+                                "想补记当时的饭菜，点下方加号选个时间就行（会自动套用截至这一天的目标与系数）。",
+                                style = MaterialTheme.typography.bodyMedium,
+                                color = MaterialTheme.colorScheme.onSurfaceVariant,
+                            )
+                        }
+                    }
+                }
+            }
+        } else {
+            items(day.meals, key = { it.id.toString() }) { meal ->
+                MealEntryCard(
+                    day = day,
+                    meal = meal,
+                    onEditTime = { onEditMeal(meal) },
+                    onToggleExactFactor = { onToggleExactMeal(meal) },
+                    onEditContent = { onEditMeal(meal) },
+                    onDelete = { onDeleteMeal(meal) },
+                )
+            }
+        }
+
+        // 5. Sacred --- Split Free Markdown Note Section
+        item(key = "split_note") {
+            Spacer(Modifier.height(4.dp))
+            MarkdownSplitNoteSection(
+                note = day.note,
+                onSaveNote = onSaveNote,
+            )
+        }
+
+        if (state.error.isNotBlank()) {
+            item(key = "error_banner") {
+                Text(state.error, color = MaterialTheme.colorScheme.error)
             }
         }
     }
