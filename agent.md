@@ -14,11 +14,14 @@
 3. **任务拆解与进度同步**：任何功能开发须先拆解任务并实时维护 [`docs/PROCESS.md`](docs/PROCESS.md)，每完成一项能力或验收立即更新状态。
 4. **强制维护 `CHANGELOG.md`（绑定 Git 提交哈希）**：
    - 每次发布新版本前，必须在仓库根目录 [`CHANGELOG.md`](CHANGELOG.md) 中记录该版本的所有功能变化、修复项，并**逐条或按版本列出对应的 Git 提交短哈希与提交说明**，确保每个版本演进可精确溯源。
-5. **一键发布与 GitHub Release 上传**：
-   - 本地打标发布：`just release <version>`（自动校验干净工作区、更新 `VERSION`、执行测试与构建、提交版本变更并打 Annotated Tag `v<version>`）。
-   - 一键上传 GitHub Release：`just release <version> --github`（或 `just release-github <version>`），调用 `scripts/release.py --github` 推送分支与标签，并通过 GitHub CLI（`gh release create/upload`）将 `release/CPF-<version>-arm64-v8a.apk` 上传至远程仓库 Release，Release 文案自动汇总上一标签至当前标签之间的 Git Commit Messages。
-6. **应用图标规范**：
-   - 设计原图归档于 `docs/assets/icon.png`；Android 端统一配置 Adaptive Icon（`res/mipmap-anydpi-v26/ic_launcher.xml` 与 `ic_launcher_round.xml`，背景色 `#FDF7EA`，前景安全区 `res/drawable-nodpi/ic_launcher_foreground.png`）、各密度回退图标 `res/mipmap-*/ic_launcher*.png` 及应用内品牌标识 `res/drawable-nodpi/app_logo.png`。
+5. **固定发布工作流**
+   1. 更新 `docs/PROCESS.md`，复查受影响的按钮和存储路径。改动历史数据时覆盖旧版读取、同日多次记录、重新打开、备份导入与冲突保留。用 `just test` 运行回归测试，`just install-debug` 安装后核对改动的界面。
+   2. 提交功能和修复，再将提交短哈希及用户可见变化写入 `CHANGELOG.md`，同步 README 与受影响的设计文档并提交。用 `git status --short` 确认待发布源码已提交。
+   3. `just release-github <版本>` 更新 VERSION，运行 `just check`（差异、测试、构建和 APK 校验），创建版本提交及带注释标签，原子推送当前分支和标签，再创建 GitHub Release。正文取自该版 changelog。仅准备本地标签可用 `just release <版本>`。
+   4. 发布脚本核对包名、入口、版本、既有签名证书和远端附件的 SHA-256。用 `just verify-release <版本>` 可随时复核。上传中断后，在同一提交重跑发布命令可续传缺失的附件；已有附件摘要不符时须检查原因。
+   5. 签名沿用首次发布所用的本机 Android 密钥。更换构建机时需安全迁移同一密钥，保证用户可以覆盖安装。图标改动应覆盖安装上版 APK 后，在桌面启动入口和最近任务中分别确认品牌图案。
+6. **应用图标**：原图位于 `docs/assets/icon.png`。应用提供自适应图标及各密度 PNG，启动 Activity 和任务描述指定多密度的 `cpf_launcher_bitmap`，供不同桌面加载。
+
 
 ---
 
@@ -41,6 +44,7 @@
    - 在**历史日**改目标 → 仅修改那一天自己的快照。
    - 补记从未打开过的旧日 → 按截至该日生效的历史计划、体重和系数入账。
    - 调阶段修正系数 → 已入账的餐次保留原系数，仅新记的餐使用新系数。
+   - 有力训习惯时，新日期默认休息日，力训日需按日期手动选择。同日多次测量和档案修订分别保存，可在统计页查看。
    - 更新体重 → 立即更新今日 BMI 并记入测量表；公式模式下先展示新旧目标差值，**必须由用户点击确认采用**才更新目标。
 
 ---
@@ -57,8 +61,8 @@
 
 ## 4. UI / UX 与「说人话」体验铁律
 
-1. **技术栈**：纯原生 **Kotlin + Jetpack Compose (Material 3)**，`domain` 层保持零 Android 依赖；离线资料库（`reference/好人松松/` 共 21 篇 Markdown）通过 Assets 随包内置并用原生 Compose 组件渲染与全文搜索，严禁套用 WebView。
-2. **清亮治愈绿 + 新人一键配置**：遵循 [`docs/01-UI视觉与主题规范.md`](docs/01-UI视觉与主题规范.md) 的晨间薄荷色板。日页顶部提供醒目的红色「⚡ 一键设置」胶囊按钮方便新人一屏配齐身体参数与公式推荐目标，并实时展示当前**身高 · 体重 · BMI**；热量超标使用温和的「暖琥珀色」如实提示差额，不用刺眼警报红指责用户。
+1. **技术栈**：纯原生 **Kotlin + Jetpack Compose (Material 3)**，`domain` 层保持零 Android 依赖；离线资料库（`reference/好人松松/` 共 22 篇 Markdown）通过 Assets 随包内置并用原生 Compose 组件渲染与全文搜索，严禁套用 WebView。
+2. **清亮治愈绿 + 新人一键配置**：遵循 [`docs/01-UI视觉与主题规范.md`](docs/01-UI视觉与主题规范.md) 的晨间薄荷色板。日页顶部提供醒目的红色「⚡ 一键设置」胶囊按钮方便新人一屏配齐身体参数与公式推荐目标，并实时展示当前**身高 · 体重 · BMI**。配置完成后主按钮跳到用餐记录，身高体重可单独修改。单项克数超配额时进度条变红，供能占比差值以柔和红蓝标注。
 3. **零门槛与最少点击**：首次打开直接进入今日页即可记餐，不弹强制问卷；合法剪贴板点击「智能粘贴」1 秒直接入账并给 `[撤销]`，只在格式有歧义时拉起带原文的纠错面板；仅在用户主动点击粘贴按钮时读取一次剪贴板。
 4. **所有文案必须说人话**：弹窗、设置项副标题、纠错提示一律采用 [`docs/03-设置项与弹窗文案规范.md`](docs/03-设置项与弹窗文案规范.md) 中的直白短句，禁止向用户暴露工程黑话。
 

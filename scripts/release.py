@@ -1,132 +1,153 @@
-"""Build, test, tag, and optionally publish the release APK to GitHub Releases via gh CLI."""
+"""Build and verify a CPF release, then optionally publish it to GitHub."""
 import argparse
+import hashlib
+import json
 import re
 import subprocess
 import sys
+import tempfile
 from pathlib import Path
 
-
-def git(*args: str) -> str:
-    return subprocess.check_output(["git", *args], text=True).strip()
-
-
-def previous_tag_before(target_tag: str) -> str | None:
-    tags = [t for t in git("tag", "--sort=-v:refname").splitlines() if t and t != target_tag]
-    return tags[0] if tags else None
+ROOT = Path(__file__).resolve().parents[1]
+VERSION_FILE = ROOT / "VERSION"
+# Keep updates installable over the published Android application.
+SIGNER_SHA256 = "e561d7e273a4548eacd184e80aef8e34318306f66da40896185c24ba54f332e2"
 
 
-def collect_commit_notes(prev_tag: str | None, end_ref: str = "HEAD") -> str:
-    rev_range = f"{prev_tag}..{end_ref}" if prev_tag else end_ref
-    raw = git("log", "--no-merges", "--pretty=format:- %h %s", rev_range)
-    lines = [line for line in raw.splitlines() if line.strip()]
-    if not lines:
-        lines = [f"- {git('rev-parse', '--short', end_ref)} {git('log', '-1', '--pretty=%s', end_ref)}"]
-    return "\n".join(lines)
+def output(*args: str) -> str:
+    return subprocess.check_output(args, cwd=ROOT, text=True).strip()
 
 
-def publish_github_release(version: str, tag: str, apk_path: Path, notes: str) -> None:
-    if not apk_path.is_file():
-        sys.exit(f"未找到安装包：{apk_path}")
-
-    notes = notes.rstrip() + "\n\n详细见 [CHANGELOG](https://github.com/pu-007/CPFlogger/blob/main/CHANGELOG.md)"
-
-    remotes = git("remote").splitlines()
-    if "origin" not in remotes:
-        sys.exit("未配置 git remote origin，无法推送并创建 GitHub Release。")
-
-    branch = git("rev-parse", "--abbrev-ref", "HEAD")
-    if branch and branch != "HEAD":
-        subprocess.run(["git", "push", "-u", "origin", branch], check=True)
-    subprocess.run(["git", "push", "origin", tag], check=True)
-
-    exists = subprocess.run(
-        ["gh", "release", "view", tag],
-        stdout=subprocess.DEVNULL,
-        stderr=subprocess.DEVNULL,
-    ).returncode == 0
-
-    if exists:
-        subprocess.run(
-            ["gh", "release", "upload", tag, str(apk_path), "--clobber"],
-            check=True,
-        )
-        subprocess.run(
-            ["gh", "release", "edit", tag, "--title", f"碳蛋脂 CPF {tag}", "--notes", notes],
-            check=True,
-        )
-    else:
-        subprocess.run(
-            [
-                "gh",
-                "release",
-                "create",
-                tag,
-                str(apk_path),
-                "--title",
-                f"碳蛋脂 CPF {tag}",
-                "--notes",
-                notes,
-            ],
-            check=True,
-        )
+def run(*args: str) -> None:
+    subprocess.run(args, cwd=ROOT, check=True)
 
 
-def release(version: str, publish_github: bool) -> None:
+def version_code(version: str) -> int:
     if not re.fullmatch(r"(0|[1-9]\d{0,3})\.(0|[1-9]\d{0,2})\.(0|[1-9]\d{0,2})", version, re.ASCII):
-        sys.exit("请使用 主版.次版.修订，例如 0.1.1。")
+        sys.exit("版本号须为主版.次版.修订，例如 0.2.2")
+    major, minor, patch = map(int, version.split("."))
+    code = major * 1_000_000 + minor * 1_000 + patch
+    if not 1 <= code <= 2_100_000_000:
+        sys.exit("版本号超出 Android 支持范围")
+    return code
+
+
+def apk_path(version: str) -> Path:
+    return ROOT / "release" / f"CPF-{version}-arm64-v8a.apk"
+
+
+def verify_apk(version: str) -> str:
+    apk = apk_path(version)
+    certs = output("apksigner", "verify", "--print-certs", str(apk))
+    if f"certificate SHA-256 digest: {SIGNER_SHA256}" not in certs:
+        sys.exit("签名与已发布版本不同，现有用户将无法覆盖安装")
+    badging = output("aapt", "dump", "badging", str(apk))
+    expected = f"package: name='com.cpflogger.app' versionCode='{version_code(version)}' versionName='{version}'"
+    if not badging.startswith(expected) or "launchable-activity: name='com.cpflogger.app.MainActivity'" not in badging:
+        sys.exit("APK 包名、版本或启动入口与发布信息不符")
+    digest = hashlib.sha256(apk.read_bytes()).hexdigest()
+    print(f"{apk.name}  SHA-256 {digest}", flush=True)
+    return "sha256:" + digest
+
+
+def changelog_entry(tag: str) -> str:
+    content = (ROOT / "CHANGELOG.md").read_text()
+    section = re.search(rf"^## {re.escape(tag)}(?=\s|$)[^\n]*\n([\s\S]*?)(?=^## |\Z)", content, re.M)
+    if not section or not section[1].strip().removesuffix("---").strip():
+        sys.exit(f"请先在 CHANGELOG.md 中填写 {tag} 的更新内容")
+    return section[1].strip().removesuffix("---").rstrip()
+
+
+def release_info(tag: str) -> dict | None:
+    result = subprocess.run(["gh", "release", "view", tag, "--json", "tagName,assets,url,isDraft"],
+                            cwd=ROOT, text=True, capture_output=True)
+    if result.returncode == 0:
+        return json.loads(result.stdout)
+    if "release not found" in result.stderr.lower() or "http 404" in result.stderr.lower():
+        return None
+    sys.exit(result.stderr.strip() or "无法查询 GitHub Release")
+
+
+def verify_asset(info: dict, apk: Path, digest: str) -> None:
+    asset = next((asset for asset in info["assets"] if asset["name"] == apk.name), None)
+    if not asset or asset["size"] != apk.stat().st_size or asset.get("digest") != digest:
+        sys.exit("远端附件与本地 APK 的大小或 SHA-256 不符")
+    print(info["url"], flush=True)
+
+
+def publish(version: str, notes: str, digest: str) -> None:
     tag = "v" + version
-    path = Path("VERSION")
-    old = path.read_text()
-    parts = tuple(map(int, version.split(".")))
-    code = parts[0] * 1_000_000 + parts[1] * 1_000 + parts[2]
-    if parts < tuple(map(int, old.strip().split("."))) or not 1 <= code <= 2_100_000_000:
-        sys.exit("版本号须递增，且在 Android 支持的范围内。")
-    if git("status", "--porcelain", "--", ".", ":(exclude)release/"):
-        sys.exit("请先提交要发布的源码（含 CHANGELOG.md），标签将指向该版本的完整代码。")
+    apk = apk_path(version)
+    branch = output("git", "symbolic-ref", "--short", "HEAD")
+    run("git", "push", "--atomic", "origin", f"HEAD:refs/heads/{branch}", f"refs/tags/{tag}")
+    info = release_info(tag)
+    if info is None:
+        with tempfile.TemporaryDirectory() as directory:
+            body = Path(directory) / "notes.md"
+            body.write_text(notes)
+            run("gh", "release", "create", tag, str(apk), "--verify-tag", "--title", f"碳蛋脂 CPF {tag}",
+                "--notes-file", str(body))
+    elif not any(asset["name"] == apk.name for asset in info["assets"]):
+        run("gh", "release", "upload", tag, str(apk))
+    info = release_info(tag)
+    if not info or info["isDraft"]:
+        sys.exit("GitHub Release 尚未公开")
+    verify_asset(info, apk, digest)
 
-    tagged = bool(git("tag", "--list", tag))
-    if tagged and (git("rev-list", "-1", tag) != git("rev-parse", "HEAD") or version != old.strip()):
-        sys.exit("这个版本的标签已指向其他内容，请使用新版本号。")
 
-    prev_tag = previous_tag_before(tag)
-    try:
-        path.write_text(version + "\n")
-        subprocess.run(["just", "test", "build"], check=True)
-        notes = collect_commit_notes(prev_tag, "HEAD")
-        subprocess.run(
-            ["gh", "release", "view", tag],
-            stdout=subprocess.DEVNULL,
-            stderr=subprocess.DEVNULL,
-        )
-        if version != old.strip():
-            git("commit", "--only", "-m", f"release: {tag}", "--", "VERSION")
-    except BaseException:
-        path.write_text(old)
-        raise
-
+def release(version: str, github: bool) -> None:
+    old = VERSION_FILE.read_text()
+    tag = "v" + version
+    if version_code(version) < version_code(old.strip()):
+        sys.exit("版本号低于当前 VERSION")
+    if output("git", "status", "--porcelain"):
+        sys.exit("请先提交源码、CHANGELOG.md 和文档，再发布")
+    notes = changelog_entry(tag)
+    tagged = bool(output("git", "tag", "--list", tag))
+    if tagged and (output("git", "rev-parse", f"{tag}^{{commit}}") != output("git", "rev-parse", "HEAD")
+                   or version != old.strip()):
+        sys.exit("现有标签与当前源码或 VERSION 不符")
+    if github:
+        run("gh", "auth", "status")
+        output("git", "symbolic-ref", "--short", "HEAD")
+        repo_url = output("gh", "repo", "view", "--json", "url", "--jq", ".url")
+        notes += f"\n\n[完整更新记录]({repo_url}/blob/{tag}/CHANGELOG.md)\n"
+    if not tagged or not apk_path(version).is_file():
+        try:
+            VERSION_FILE.write_text(version + "\n")
+            run("just", "check")
+            digest = verify_apk(version)
+            if old.strip() != version:
+                run("git", "commit", "--only", "-m", f"release: {tag}", "--", "VERSION")
+        except BaseException:
+            VERSION_FILE.write_text(old)
+            raise
+    else:
+        digest = verify_apk(version)
     if not tagged:
-        git("tag", "-a", tag, "-m", tag)
-
-    apk_path = Path("release") / f"CPF-{version}-arm64-v8a.apk"
-    if not notes:
-        notes = collect_commit_notes(prev_tag, tag)
-    print(f"已准备发布 {tag} -> {apk_path}\n变更提交记录：\n{notes}")
-
-    if publish_github:
-        publish_github_release(version, tag, apk_path, notes)
+        run("git", "tag", "-a", tag, "-m", tag)
+    if github:
+        publish(version, notes, digest)
 
 
 def main() -> None:
-    parser = argparse.ArgumentParser(description="统一构建、打标并可选上传 GitHub Release")
-    parser.add_argument("version", help="语义化版本号，如 0.1.1")
-    parser.add_argument(
-        "--github",
-        "-g",
-        action="store_true",
-        help="推送分支与标签，并使用 gh CLI 将 release APK 与区间 Git 提交记录发布到 GitHub Release",
-    )
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("version", nargs="?", default=VERSION_FILE.read_text().strip())
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument("--github", "-g", action="store_true", help="推送分支与标签，发布并核对远端附件")
+    modes.add_argument("--verify", action="store_true", help="检查本地 APK 版本、启动入口和签名")
+    modes.add_argument("--verify-github", action="store_true", help="核对 GitHub Release 附件与本地 APK")
     args = parser.parse_args()
-    release(args.version, args.github)
+    version_code(args.version)
+    if args.verify or args.verify_github:
+        digest = verify_apk(args.version)
+        if args.verify_github:
+            info = release_info("v" + args.version)
+            if not info or info["isDraft"]:
+                sys.exit("未找到已发布的 GitHub Release")
+            verify_asset(info, apk_path(args.version), digest)
+    else:
+        release(args.version, args.github)
 
 
 if __name__ == "__main__":

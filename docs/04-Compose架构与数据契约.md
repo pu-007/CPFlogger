@@ -121,7 +121,9 @@ sealed interface ParseMealResult {
 
 ### 3.2 每日文件标准模版（`journal/YYYY/MM/YYYY-MM-DD.md`）
 
-下面是完整设计的示意稿。v0.1.0 实际格式由 `DayMarkdown` 和往返测试定义：首行是 `<!-- cpf:day-v1 日期 新餐系数 目标kcal 目标供能比 -->`，没有目标时最后两项均为 `_`。餐次注释按顺序保存 UUID、时刻、时区、系数、原始克数和 UTF-8 备注的 Base64（空备注用 `_`）。供能比和克数组均以 `/` 分隔。正文面向阅读，重算使用注释中的原始字段。首版只有一套手设计划，日页直接保存当时采用的目标和系数。后续增加阶段、身体测量和导入校验时需提供格式迁移。
+当前日记写入 `day-v2`，仍可读取 `day-v1`。日期快照保存当日目标、日型、阶段、身体资料和新餐系数。餐次保存自己的 UUID、时间、时区、原始克数、系数和评分，展示时计算修正后克数。第一条独占一行的 `---` 以下保留用户笔记，离线指南副本使用 `<!-- cpf:begin-personal-note -->` 单独标记批注。
+
+`profile/measurements.md` 按测量 UUID 合并，每次保存身高体重均保留。同日按记录时间排序，旧版缺少时间的记录只显示日期。`profile/plans.md` 保存各次档案修订，按生效日和创建时间解析历史目标。导入先解析再按事务一起落盘，日期快照或同一餐次存在不同修改时保留冲突副本，供用户选择。
 
 ```markdown
 <!-- cpf:day-v1 date=2026-12-10 tz=Asia/Shanghai phase=CUTTING dayType=TRAINING newMealFactor=1.20 targetMode=MANUAL_RATIO targetKcal=2000 quotaC=250 quotaP=150 quotaF=44.44 heightCm=170 weightKg=68.0 measuredOn=2026-12-07 formulaVer=songsong-1.0 checksum=a94f2c1b -->
