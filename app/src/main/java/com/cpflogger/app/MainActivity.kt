@@ -10,11 +10,11 @@ import androidx.activity.ComponentActivity
 import androidx.activity.compose.BackHandler
 import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.compose.setContent
+import androidx.activity.SystemBarStyle
 import androidx.activity.enableEdgeToEdge
 import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
@@ -24,6 +24,7 @@ import androidx.compose.material.icons.filled.Menu
 import androidx.compose.material.icons.filled.Search
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.foundation.isSystemInDarkTheme
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
@@ -67,13 +68,38 @@ class MainActivity : ComponentActivity() {
         super.onCreate(savedInstanceState)
         @Suppress("DEPRECATION")
         setTaskDescription(android.app.ActivityManager.TaskDescription("碳蛋脂", R.mipmap.cpf_launcher_bitmap))
-        enableEdgeToEdge()
         val model = ViewModelProvider(this)[DayModel::class.java]
         val clipboard = getSystemService(ClipboardManager::class.java)
         val openMeasurementOnLaunch = intent?.getBooleanExtra("open_measurement", false) == true
 
         setContent {
-            CpfTheme {
+            val state by model.state.collectAsState()
+            val darkTheme = when (state.preferences.themeMode) {
+                ThemeMode.SYSTEM -> isSystemInDarkTheme()
+                ThemeMode.LIGHT -> false
+                ThemeMode.DARK -> true
+            }
+            SideEffect {
+                enableEdgeToEdge(
+                    statusBarStyle = if (darkTheme) {
+                        SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(
+                            android.graphics.Color.TRANSPARENT,
+                            android.graphics.Color.TRANSPARENT,
+                        )
+                    },
+                    navigationBarStyle = if (darkTheme) {
+                        SystemBarStyle.dark(android.graphics.Color.TRANSPARENT)
+                    } else {
+                        SystemBarStyle.light(
+                            android.graphics.Color.TRANSPARENT,
+                            android.graphics.Color.TRANSPARENT,
+                        )
+                    },
+                )
+            }
+            CpfTheme(darkTheme = darkTheme) {
                 CpfAppRoot(
                     model = model,
                     openMeasurementInitially = openMeasurementOnLaunch,
@@ -363,7 +389,6 @@ private fun CpfAppRoot(
                                     day = day,
                                     state = state,
                                     onQuickSetupClick = ::openSetup,
-                                    onOpenSettings = { model.navigate(MainRoute.SETTINGS) },
                                     onRecordWeightClick = { activeSheet = ActiveSheet.RECORD_WEIGHT },
                                     onEditTargetClick = { activeSheet = ActiveSheet.EDIT_TARGET },
                                     onSwitchDayType = { newDt ->
@@ -718,7 +743,6 @@ private fun DayPageContent(
     day: Day,
     state: AppUiState,
     onQuickSetupClick: () -> Unit,
-    onOpenSettings: () -> Unit,
     onRecordWeightClick: () -> Unit,
     onEditTargetClick: () -> Unit,
     onSwitchDayType: (DayType) -> Unit,
@@ -746,7 +770,8 @@ private fun DayPageContent(
     // Quick bar, summary, daily tip and trend precede the meal header on every date.
     val mealHeaderIndex = 4 + listOf(showOnboarding, state.pendingWeightSuggestion != null).count { it }
 
-    LazyColumn(
+    ScrollToTopList(
+        spacing = 12.dp,
         state = listState,
         modifier = Modifier
             .fillMaxSize()
@@ -757,18 +782,16 @@ private fun DayPageContent(
             top = 8.dp,
             bottom = 112.dp,
         ),
-        verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // 1. Top Red Quick-Setup Capsule + Live Height/Weight/BMI Bar
+        // Quick actions and current body measurements
         item(key = "top_quick_bar") {
-            QuickSetupRedBanner(
+            DayQuickActions(
                 hasSetup = !state.needsQuickSetup,
                 body = day.body ?: state.latestBody,
                 onPrimaryClick = {
                     if (state.needsQuickSetup) onQuickSetupClick()
                     else scope.launch { listState.scrollToItem(mealHeaderIndex) }
                 },
-                onOpenSettings = onOpenSettings,
                 onBodyPillClick = onRecordWeightClick,
             )
         }
@@ -878,7 +901,6 @@ private fun DayPageContent(
                         }
                     }
                 }
-                TextButton(onClick = { scope.launch { listState.scrollToItem(0) } }) { Text("↑ 回到顶部") }
                 TextButton(onClick = onCopyPrompt) {
                     Text("📋 复制 AI 提示词")
                 }

@@ -251,6 +251,18 @@ class JournalTest {
     }
 
     @Test
+    fun themePreferenceRoundTripsAndOldPreferenceDefaultsToSystem() {
+        for (theme in ThemeMode.entries) {
+            val encoded = ProfileMarkdown.encodePreferences(UserPreferences(themeMode = theme))
+            assertEquals(theme, ProfileMarkdown.decodePreferences(encoded).first.themeMode)
+        }
+        val legacy = ProfileMarkdown.encodePreferences(UserPreferences()).replace(" theme=SYSTEM", "")
+        assertEquals(ThemeMode.SYSTEM, ProfileMarkdown.decodePreferences(legacy).first.themeMode)
+        val unknown = ProfileMarkdown.encodePreferences(UserPreferences()).replace("theme=SYSTEM", "theme=FUTURE")
+        assertEquals(ThemeMode.SYSTEM, ProfileMarkdown.decodePreferences(unknown).first.themeMode)
+    }
+
+    @Test
     fun dayTypeOnlyConflictKeepsBothSnapshots() {
         val journal = Journal(folder.root)
         val local = journal.update(date) { it.copy(dayType = DayType.REST) }

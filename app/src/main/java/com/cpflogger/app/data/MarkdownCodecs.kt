@@ -385,11 +385,13 @@ object ProfileMarkdown {
                 " group=${prefs.historyGroupMode.name}" +
                 " applyQuota=${prefs.applyQuotaInReference}" +
                 " onboardDone=${prefs.onboardingDismissed}" +
+                " theme=${prefs.themeMode.name}" +
                 " lastRef=${b64Encode(prefs.lastReferencePath)} -->"
         )
         appendLine("# 应用偏好设置")
         appendLine()
         appendLine("- 每周称重提醒：${if (prefs.reminderEnabled) "开启（周${prefs.reminderDayOfWeek} ${prefs.reminderTime}）" else "关闭"}")
+        appendLine("- 外观：${prefs.themeMode.label}")
         appendLine("- 历史记录分组：${prefs.historyGroupMode.label}")
         appendLine("- 资料库代入配额：${if (prefs.applyQuotaInReference) "开启" else "关闭"}")
         appendLine()
@@ -408,6 +410,9 @@ object ProfileMarkdown {
             lastReferencePath = kv["lastRef"]?.let(::b64Decode)?.ifBlank { "好人松松/README.md" } ?: "好人松松/README.md",
             applyQuotaInReference = kv["applyQuota"]?.toBooleanStrictOrNull() ?: true,
             onboardingDismissed = kv["onboardDone"]?.toBooleanStrictOrNull() ?: false,
+            themeMode = kv["theme"]?.let { token ->
+                ThemeMode.entries.find { it.name == token }
+            } ?: ThemeMode.SYSTEM,
         )
         return prefs to split.userNoteZone
     }

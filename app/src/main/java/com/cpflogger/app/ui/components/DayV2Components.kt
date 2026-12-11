@@ -204,8 +204,8 @@ fun MorandiMacroIslandPill(
     deepBg: Color,
     midBg: Color,
     lightBg: Color,
-    deepFg: Color = Color.White,
-    midFg: Color = Color.White,
+    deepFg: Color = MaterialTheme.colorScheme.onPrimary,
+    midFg: Color = MaterialTheme.colorScheme.onPrimary,
     lightFg: Color,
     modifier: Modifier = Modifier,
 ) {
@@ -291,10 +291,10 @@ private fun CompactPillRow(modifier: Modifier = Modifier, content: @Composable R
 
 @Composable
 private fun differenceColor(direction: Int): Color {
-    val dark = MaterialTheme.colorScheme.background.red < 0.2f
+    val ext = LocalCpfColors.current
     return when {
-        direction > 0 -> if (dark) Color(0xFFE8B3B3) else Color(0xFF925859)
-        direction < 0 -> LocalCpfColors.current.proteinDeep
+        direction > 0 -> MaterialTheme.colorScheme.error
+        direction < 0 -> MaterialTheme.colorScheme.secondary
         else -> MaterialTheme.colorScheme.primary
     }
 }
@@ -458,8 +458,8 @@ fun MealEntryCardV2(
                             deepBg = seg1Bg,
                             midBg = seg2Bg,
                             lightBg = seg3Bg,
-                            deepFg = Color.White,
-                            midFg = Color.White,
+                            deepFg = MaterialTheme.colorScheme.onPrimary,
+                            midFg = MaterialTheme.colorScheme.onPrimary,
                             lightFg = seg3Fg,
                         )
                     }

@@ -612,6 +612,19 @@ fun SettingsScreen(
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
+            Text("外观", style = MaterialTheme.typography.labelLarge)
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                ThemeMode.entries.forEach { mode ->
+                    FilterChip(
+                        selected = preferences.themeMode == mode,
+                        onClick = { onUpdatePreferences { it.copy(themeMode = mode) } },
+                        label = { Text(mode.label) },
+                    )
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+
             Text("左侧菜单历史记录默认分组", style = MaterialTheme.typography.labelLarge)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 HistoryGroupMode.entries.forEach { mode ->

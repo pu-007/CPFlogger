@@ -28,11 +28,10 @@ import java.time.format.DateTimeFormatter
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun QuickSetupRedBanner(
+fun DayQuickActions(
     hasSetup: Boolean,
     body: BodyProfile?,
     onPrimaryClick: () -> Unit,
-    onOpenSettings: () -> Unit,
     onBodyPillClick: () -> Unit,
 ) {
     val ext = LocalCpfColors.current
@@ -41,11 +40,10 @@ fun QuickSetupRedBanner(
         horizontalArrangement = Arrangement.spacedBy(8.dp),
         verticalArrangement = Arrangement.spacedBy(8.dp),
     ) {
-        // Prominent Red Quick-Setup Capsule Button requested by user!
         Surface(
             onClick = onPrimaryClick,
-            color = ext.quickSetupRed,
-            contentColor = ext.onQuickSetupRed,
+            color = if (hasSetup) MaterialTheme.colorScheme.primary else ext.quickSetupRed,
+            contentColor = if (hasSetup) MaterialTheme.colorScheme.onPrimary else ext.onQuickSetupRed,
             shape = CircleShape,
             shadowElevation = 2.dp,
             modifier = Modifier.defaultMinSize(minHeight = 38.dp),
@@ -59,7 +57,6 @@ fun QuickSetupRedBanner(
                     text = if (!hasSetup) "⚡ 一键设置身体与饮食目标" else "↓ 跳到用餐记录",
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold,
-                    color = ext.onQuickSetupRed,
                 )
             }
         }
@@ -87,9 +84,6 @@ fun QuickSetupRedBanner(
                     color = MaterialTheme.colorScheme.onSurface,
                 )
             }
-        }
-        if (hasSetup) {
-            TextButton(onClick = onOpenSettings) { Text("到设置修改详细资料 ›") }
         }
     }
 }
@@ -257,7 +251,7 @@ fun DaySummaryCard(
                             style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         LinearProgressIndicator(
                             progress = { progress.coerceAtMost(1f) },
-                            color = if (quota != null && eaten > quota) Color(0xFFE32636) else colors[idx],
+                            color = if (quota != null && eaten > quota) MaterialTheme.colorScheme.error else colors[idx],
                             trackColor = MaterialTheme.colorScheme.surfaceContainerLow,
                             strokeCap = StrokeCap.Round,
                             modifier = Modifier
@@ -317,7 +311,7 @@ fun SevenDayCalorieSparkline(
     if (points.isEmpty()) return
     var inspectedDate by remember(selectedDate) { mutableStateOf<LocalDate?>(null) }
     val primary = MaterialTheme.colorScheme.primary
-    val targetLineColor = Color(0xFF7FA990)
+    val targetLineColor = LocalCpfColors.current.chartTarget
     val dateFmt = remember { DateTimeFormatter.ofPattern("M/d") }
 
     Surface(

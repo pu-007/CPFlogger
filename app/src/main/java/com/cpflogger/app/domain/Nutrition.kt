@@ -359,6 +359,12 @@ data class PlanEntry(
     }
 }
 
+enum class ThemeMode(val label: String) {
+    SYSTEM("跟随系统"),
+    LIGHT("浅色"),
+    DARK("深色"),
+}
+
 data class UserPreferences(
     val reminderEnabled: Boolean = false,
     val reminderDayOfWeek: Int = 1,
@@ -367,6 +373,7 @@ data class UserPreferences(
     val lastReferencePath: String = "好人松松/README.md",
     val applyQuotaInReference: Boolean = true,
     val onboardingDismissed: Boolean = false,
+    val themeMode: ThemeMode = ThemeMode.SYSTEM,
 )
 
 fun energyRatio(values: List<BigDecimal>): String {

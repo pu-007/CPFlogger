@@ -135,7 +135,7 @@ CPF 是一本本地饮食日记。打开就是今天，输入碳水、蛋白质�
 | `journal/YYYY/MM/YYYY-MM-DD.md` | 每天一份。当日快照、餐次输入、计算结果、自由笔记。 |
 | `profile/measurements.md` | 每次实际测量的日期、身高和体重，可追溯到测量条目。 |
 | `profile/plans.md` | 身体参数、阶段、日型、目标规则、估算系数和各版本生效时间。 |
-| `settings/preferences.md`、`settings/ai-prompt.md` | 提醒、历史分组选项及可复制的外部 AI 提示词。 |
+| `settings/preferences.md`、`settings/ai-prompt.md` | 外观模式、提醒、历史分组选项及可复制的外部 AI 提示词。 |
 | `reference/好人松松/` | 将来随应用提供的离线 Markdown 资料。随包正文按资料版本更新，有个人备注的页面随个人数据备份。 |
 
 ### Markdown 文件分界

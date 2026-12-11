@@ -23,7 +23,7 @@ com.cpflogger.app/
 │   ├── ClipboardHelper.kt   # 仅在用户点击「智能粘贴」时前台读取一次
 │   └── ReminderScheduler.kt # WorkManager 每周本地时间测量提醒
 └── ui/                      # Jetpack Compose (Material 3)
-    ├── theme/               # Color.kt, Type.kt, CpfExtendedColors.kt
+    ├── theme/               # CpfTheme.kt：Gruvbox Light/Dark、Type、CpfExtendedColors
     ├── navigation/          # CpfNavHost.kt + Modal/PermanentNavigationDrawer
     ├── components/          # 7 大复用无状态组件（DaySummaryCard, MealEntryCard 等）
     ├── day/                 # DayScreen, DayViewModel, DayUiState
@@ -124,6 +124,8 @@ sealed interface ParseMealResult {
 当前日记写入 `day-v2`，仍可读取 `day-v1`。日期快照保存当日目标、日型、阶段、身体资料和新餐系数。餐次保存自己的 UUID、时间、时区、原始克数、系数和评分，展示时计算修正后克数。第一条独占一行的 `---` 以下保留用户笔记，离线指南副本使用 `<!-- cpf:begin-personal-note -->` 单独标记批注。
 
 `profile/measurements.md` 按测量 UUID 合并，每次保存身高体重均保留。同日按记录时间排序，旧版缺少时间的记录只显示日期。`profile/plans.md` 保存各次档案修订，按生效日和创建时间解析历史目标。导入先解析再按事务一起落盘，日期快照或同一餐次存在不同修改时保留冲突副本，供用户选择。
+
+`settings/preferences.md` 的 `cpf:prefs-v1` 注释保存提醒、历史分组、资料库配额、新手引导和外观偏好。外观字段固定为 `theme=SYSTEM | LIGHT | DARK`，默认 `SYSTEM`。旧版备份缺少该字段或值无法识别时同样回落到 `SYSTEM`，未知新值不会阻止其余偏好与自由备注导入。
 
 ```markdown
 <!-- cpf:day-v1 date=2026-12-10 tz=Asia/Shanghai phase=CUTTING dayType=TRAINING newMealFactor=1.20 targetMode=MANUAL_RATIO targetKcal=2000 quotaC=250 quotaP=150 quotaF=44.44 heightCm=170 weightKg=68.0 measuredOn=2026-12-07 formulaVer=songsong-1.0 checksum=a94f2c1b -->

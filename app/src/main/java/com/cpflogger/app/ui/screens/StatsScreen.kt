@@ -462,7 +462,7 @@ private fun RangeTrendCard(
                         val x2 = slotW * (i + 1) + slotW / 2f
                         val y1 = size.height - 4.dp.toPx() - usableH * (t1 / maxKcal)
                         val y2 = size.height - 4.dp.toPx() - usableH * (t2 / maxKcal)
-                        drawLine(Color(0xFF7FA990), Offset(x1, y1), Offset(x2, y2), strokeWidth = 2.dp.toPx(), pathEffect = dash)
+                        drawLine(ext.chartTarget, Offset(x1, y1), Offset(x2, y2), strokeWidth = 2.dp.toPx(), pathEffect = dash)
                     }
                 }
 
@@ -563,7 +563,10 @@ private fun CalendarHeatmapCard(
                                 meals == 1 -> ext.heatmapLevel1
                                 else -> ext.heatmapEmpty
                             }
-                            val textColor = if (meals >= 2) Color.White else MaterialTheme.colorScheme.onSurface
+                            val textColor = when {
+                                meals >= 2 -> MaterialTheme.colorScheme.onPrimary
+                                else -> MaterialTheme.colorScheme.onSurface
+                            }
                             val isToday = cellDate == LocalDate.now()
 
                             Surface(
@@ -595,7 +598,7 @@ private fun CalendarHeatmapCard(
                                             Modifier
                                                 .size(4.dp)
                                                 .clip(CircleShape)
-                                                .background(if (meals >= 2) Color.White else MaterialTheme.colorScheme.primary)
+                                                .background(if (meals >= 2) MaterialTheme.colorScheme.onPrimary else MaterialTheme.colorScheme.primary)
                                         )
                                     }
                                 }
