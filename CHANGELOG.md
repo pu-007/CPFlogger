@@ -36,7 +36,8 @@
 
 ### 📌 对应 Git 提交
 
-- 本次发布前累计的完整实现见发布提交（`release: v0.1.1`）及其父提交：从 `v0.1.0`（`c0cd137`）至 `v0.1.1` 之间的全部源码、资源与文档提交。
+- `7c30bce` feat: 完整落地设置、抽屉、统计热力图与松松19表离线库，接入新图标
+- `56efd4b` release: v0.1.1（版本号提交与 Git 标签 `v0.1.1`，GitHub Release 发布于 <https://github.com/pu-007/CPFlogger/releases/tag/v0.1.1>）
 
 ---
 
