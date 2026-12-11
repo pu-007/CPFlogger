@@ -48,13 +48,14 @@ private val FOOD_RATE_PRESETS = listOf(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ReferenceEmbeddedMiniApps(
+    openCardio: Boolean,
     latestWeightKg: BigDecimal?,
     currentTarget: Target?,
     onApplyWeeklyCardio: (BigDecimal) -> Unit,
     onOpenVideo: (String) -> Unit,
 ) {
-    var expanded by rememberSaveable { mutableStateOf(false) }
-    var activeTool by rememberSaveable { mutableIntStateOf(0) } // 0: 食物重量换算, 1: 心率有氧计算, 2: 水果置换米饭
+    var expanded by rememberSaveable(openCardio) { mutableStateOf(openCardio) }
+    var activeTool by rememberSaveable(openCardio) { mutableIntStateOf(if (openCardio) 1 else 0) } // 0: 食物重量换算, 1: 心率有氧计算, 2: 水果置换米饭
 
     Surface(
         color = MaterialTheme.colorScheme.surface,

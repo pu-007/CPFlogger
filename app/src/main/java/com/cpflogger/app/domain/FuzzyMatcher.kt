@@ -51,55 +51,51 @@ object FuzzyMatcher {
         if (tokens.size > 1) {
             var total = 0
             for (tok in tokens) {
-                val s = scoreSingleToken(hay, tok)
+                val s = matchToken(hay, tok)?.score ?: 0
                 if (s == 0) return 0
                 total += s
             }
             return total
         }
-        return scoreSingleToken(hay, cleanQuery)
+        return matchToken(hay, cleanQuery)?.score ?: 0
     }
 
-    private fun scoreSingleToken(hay: String, token: String): Int {
-        val idx = hay.indexOf(token)
-        if (idx >= 0) return 90 - idx.coerceAtMost(30)
+    private data class Match(val score: Int, val ranges: List<IntRange>)
 
-        // Ordered subsequence fuzzy match (requires at least 2 chars)
+    fun highlightRanges(text: String, query: String): List<IntRange> =
+        query.trim().split(Regex("\\s+")).filter(String::isNotEmpty).flatMap { token ->
+            matchToken(text, token)?.ranges.orEmpty()
+        }.distinct().sortedBy { it.first }
+
+    private fun matchToken(text: String, token: String): Match? {
+        fun literal(word: String, base: Int, penalty: Int): Match? {
+            var index = text.indexOf(word, ignoreCase = true)
+            if (index < 0) return null
+            val score = base - index.coerceAtMost(penalty)
+            val ranges = mutableListOf<IntRange>()
+            while (index >= 0) {
+                ranges += index until index + word.length
+                index = text.indexOf(word, index + word.length, ignoreCase = true)
+            }
+            return Match(score, ranges)
+        }
+        literal(token, 90, 30)?.let { return it }
         if (token.length >= 2) {
-            val subScore = subsequenceScore(hay, token)
-            if (subScore > 0) return subScore
-        }
-
-        // Synonym fallback
-        for (syn in expandToken(token).drop(1)) {
-            val sIdx = hay.indexOf(syn)
-            if (sIdx >= 0) return 45 - sIdx.coerceAtMost(20)
-        }
-        return 0
-    }
-
-    private fun subsequenceScore(hay: String, needle: String): Int {
-        var ni = 0
-        var firstPos = -1
-        var lastPos = -1
-        var consecutive = 0
-        var prevMatch = -2
-
-        for (hi in hay.indices) {
-            if (hay[hi] == needle[ni]) {
-                if (firstPos < 0) firstPos = hi
-                if (hi == prevMatch + 1) consecutive++
-                prevMatch = hi
-                lastPos = hi
-                ni++
-                if (ni == needle.length) break
+            val positions = mutableListOf<Int>()
+            for (c in token) {
+                val next = text.indexOf(c, (positions.lastOrNull() ?: -1) + 1, ignoreCase = true)
+                if (next < 0) break
+                positions += next
+            }
+            if (positions.size == token.length) {
+                val span = positions.last() - positions.first() + 1
+                if (span <= token.length * 4 + 6) {
+                    val adjacent = positions.zipWithNext().count { (a, b) -> b == a + 1 }
+                    val score = 25 + (token.length * 35 / span).coerceIn(10, 45) + adjacent * 4
+                    return Match(score, positions.map { it..it })
+                }
             }
         }
-        if (ni < needle.length) return 0
-        val span = (lastPos - firstPos + 1).coerceAtLeast(needle.length)
-        // Reject wildly scattered matches (span > 4x needle length + 6)
-        if (span > needle.length * 4 + 6) return 0
-        val tightness = ((needle.length * 35) / span).coerceIn(10, 45)
-        return 25 + tightness + consecutive * 4
+        return expandToken(token).drop(1).firstNotNullOfOrNull { literal(it, 45, 20) }
     }
 }

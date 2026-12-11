@@ -374,6 +374,8 @@ class DayModel(private val app: Application) : AndroidViewModel(app) {
                     route = MainRoute.REFERENCE,
                     currentRefDoc = doc,
                     currentRefAnchor = anchor,
+                    refSearchQuery = "",
+                    refSearchHits = emptyList(),
                     refReturnRoute = fromRoute ?: _state.value.refReturnRoute,
                     preferences = nextPrefs,
                 )

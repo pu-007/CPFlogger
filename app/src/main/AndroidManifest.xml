@@ -9,6 +9,7 @@
         android:theme="@android:style/Theme.Material.Light.NoActionBar">
         <activity
             android:name=".MainActivity"
+            android:icon="@mipmap/ic_launcher"
             android:exported="true"
             android:windowSoftInputMode="adjustResize">
             <intent-filter>

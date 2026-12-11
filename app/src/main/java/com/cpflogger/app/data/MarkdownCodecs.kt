@@ -34,6 +34,23 @@ private fun escapeInlineMd(text: String): String =
 private fun parseMacrosSlash(text: String): Macros =
     Macros(text.split('/').map(String::toBigDecimal))
 
+object ReferenceMarkdown {
+    private const val HEADER = "<!-- cpf:reference-copy-v2 -->"
+    private const val BOUNDARY = "<!-- cpf:begin-personal-note -->"
+
+    fun body(bundled: String): String = bundled.trimEnd().removeSuffix("\n---").trimEnd()
+
+    fun encode(bundled: String, note: String): String =
+        "$HEADER\n${body(bundled)}\n\n$BOUNDARY\n$note"
+
+    fun note(copy: String): String {
+        if (!copy.startsWith(HEADER)) return SplitBoundary.split(copy).userNoteZone
+        val boundary = Regex("(?m)^<!-- cpf:begin-personal-note -->\\r?\\n").find(copy)
+            ?: error("缺少指南批注边界")
+        return copy.substring(boundary.range.last + 1)
+    }
+}
+
 object DayMarkdown {
     private val WEEKDAY_FMT = DateTimeFormatter.ofPattern("EEEE", Locale.CHINA)
 

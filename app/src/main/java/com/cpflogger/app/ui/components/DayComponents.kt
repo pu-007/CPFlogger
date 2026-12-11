@@ -196,6 +196,13 @@ fun DaySummaryCard(
                 )
             }
 
+            if (target != null && day.total.kcal.signum() > 0) {
+                Text("实际与目标相差的百分点", style = MaterialTheme.typography.labelSmall)
+                EnergyShareRow(day.total, target, showShare = false)
+            }
+            Text("当日三项评分 · 已评餐次均值", style = MaterialTheme.typography.labelSmall)
+            ScoreRow(day.dailyScores, showNumber = false)
+
             // Row 3: Compact interactive micro-pills (Phase/DayType, Factor, Weight/BMI)
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
@@ -237,39 +244,21 @@ fun DaySummaryCard(
 
             if (expanded) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                val isDark = MaterialTheme.colorScheme.background.red < 0.2f
-                val families = listOf(
-                    Triple(ext.carbsDeep, ext.carbsMid, ext.carbsLight),
-                    Triple(ext.proteinDeep, ext.proteinMid, ext.proteinLight),
-                    Triple(ext.fatDeep, ext.fatMid, ext.fatLight),
-                )
                 val colors = listOf(ext.carbs, ext.protein, ext.fat)
                 NUTRIENT_LABELS.forEachIndexed { idx, name ->
                     val eaten = day.total.grams[idx]
                     val quota = target?.quota?.get(idx)
                     val progress = if (quota != null && quota.signum() > 0) {
                         (eaten.toFloat() / quota.toFloat()).coerceIn(0f, 1.25f)
-                    } else 0f
-                    val (cDeep, cMid, cLight) = families[idx]
-                    val seg1Bg = if (isDark) cMid else cDeep
-                    val seg2Bg = if (isDark) cMid.copy(alpha = 0.78f) else cMid
+                    } else if (quota != null && eaten > quota) 1f else 0f
                     Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        MorandiMacroIslandPill(
-                            symbol = NUTRIENT_SYMBOLS[idx],
-                            label = name,
-                            gramsText = "${eaten.display()} / ${quota?.display() ?: "—"}g",
-                            eatenPercent = percent(day.total.energy[idx], day.total.kcal),
-                            quotaPercent = percent(eaten, quota),
-                            deepBg = seg1Bg,
-                            midBg = seg2Bg,
-                            lightBg = cLight,
-                            deepFg = Color.White,
-                            midFg = Color.White,
-                            lightFg = cDeep,
-                        )
+                        Text("${NUTRIENT_SYMBOLS[idx]} $name   ${eaten.display()} / ${quota?.display() ?: "—"} g",
+                            style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                        Text("供能占比 ${percent(day.total.energy[idx], day.total.kcal)}   ·   配额完成 ${percent(eaten, quota)}",
+                            style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         LinearProgressIndicator(
                             progress = { progress.coerceAtMost(1f) },
-                            color = if (progress > 1.05f) ext.overTarget else colors[idx],
+                            color = if (quota != null && eaten > quota) Color(0xFFE32636) else colors[idx],
                             trackColor = MaterialTheme.colorScheme.surfaceContainerLow,
                             strokeCap = StrokeCap.Round,
                             modifier = Modifier
@@ -278,24 +267,6 @@ fun DaySummaryCard(
                                 .clip(CircleShape),
                         )
                     }
-                }
-                // Optional daily micronutrient / fiber / oil / salt aggregate strip
-                val fiberSum = day.meals.mapNotNull { it.extras.fiberG }.fold(BigDecimal.ZERO, BigDecimal::add)
-                val oilSum = day.meals.mapNotNull { it.extras.oilG }.fold(BigDecimal.ZERO, BigDecimal::add)
-                val saltSum = day.meals.mapNotNull { it.extras.saltG }.fold(BigDecimal.ZERO, BigDecimal::add)
-                val sodiumSum = day.meals.mapNotNull { it.extras.sodiumMg }.fold(BigDecimal.ZERO, BigDecimal::add)
-                if (fiberSum.signum() > 0 || oilSum.signum() > 0 || saltSum.signum() > 0 || sodiumSum.signum() > 0) {
-                    val microParts = buildList {
-                        if (fiberSum.signum() > 0) add("膳食纤维 ${fiberSum.display()}g")
-                        if (oilSum.signum() > 0) add("烹调油 ${oilSum.display()}g")
-                        if (saltSum.signum() > 0) add("食盐 ${saltSum.display()}g")
-                        if (sodiumSum.signum() > 0) add("钠 ${sodiumSum.display(0)}mg")
-                    }
-                    Text(
-                        text = "🥗 今日微营养累计：${microParts.joinToString(" · ")}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                 }
                 FlowRow(
                     horizontalArrangement = Arrangement.spacedBy(12.dp),

@@ -12,6 +12,8 @@ data class KnowledgeTip(
     val videoLabel: String? = null,
 )
 
+const val CARDIO_TOOL_ANCHOR = "heart-rate-calculator"
+
 object SongSongKnowledgeBase {
     const val V1_BASE = "https://www.bilibili.com/video/BV1zu4m1N76R/"
     const val V2_BASE = "https://www.bilibili.com/video/BV1794y1a7y4/"

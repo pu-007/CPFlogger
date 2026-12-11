@@ -33,6 +33,7 @@ import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cpflogger.app.data.ReferenceCatalog
+import com.cpflogger.app.domain.FuzzyMatcher
 import com.cpflogger.app.domain.LatexMathFormatter
 import com.cpflogger.app.domain.MathNode
 
@@ -235,13 +236,13 @@ fun buildRichInline(
     var cursor = 0
     for (m in INLINE_TOKEN_REGEX.findAll(cleanText)) {
         if (m.range.first > cursor) {
-            appendHighlightedPlain(cleanText.substring(cursor, m.range.first), highlightKeyword, primaryColor)
+            append(cleanText.substring(cursor, m.range.first))
         }
         val token = m.value
         when {
             token.startsWith("**") && token.endsWith("**") -> {
                 withStyle(SpanStyle(fontWeight = FontWeight.Bold)) {
-                    appendHighlightedPlain(token.substring(2, token.length - 2), highlightKeyword, primaryColor)
+                    append(token.substring(2, token.length - 2))
                 }
             }
             token.startsWith("`") && token.endsWith("`") -> {
@@ -297,34 +298,13 @@ fun buildRichInline(
         cursor = m.range.last + 1
     }
     if (cursor < cleanText.length) {
-        appendHighlightedPlain(cleanText.substring(cursor), highlightKeyword, primaryColor)
+        append(cleanText.substring(cursor))
     }
-}
-
-private fun AnnotatedString.Builder.appendHighlightedPlain(
-    plain: String,
-    keyword: String,
-    primaryColor: Color,
-) {
-    val k = keyword.trim()
-    if (k.isEmpty()) {
-        append(plain)
-        return
-    }
-    var idx = 0
-    val lowerPlain = plain.lowercase()
-    val lowerKey = k.lowercase()
-    while (idx < plain.length) {
-        val found = lowerPlain.indexOf(lowerKey, idx)
-        if (found < 0) {
-            append(plain.substring(idx))
-            break
+    if (highlightKeyword.isNotBlank()) {
+        val highlight = SpanStyle(background = primaryColor.copy(alpha = 0.22f), fontWeight = FontWeight.Bold)
+        FuzzyMatcher.highlightRanges(toString(), highlightKeyword).forEach { range ->
+            addStyle(highlight, range.first, range.last + 1)
         }
-        if (found > idx) append(plain.substring(idx, found))
-        withStyle(SpanStyle(background = primaryColor.copy(alpha = 0.22f), fontWeight = FontWeight.Bold)) {
-            append(plain.substring(found, found + k.length))
-        }
-        idx = found + k.length
     }
 }
 

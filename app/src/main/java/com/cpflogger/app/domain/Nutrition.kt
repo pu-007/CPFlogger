@@ -70,6 +70,13 @@ data class Macros(val grams: List<BigDecimal>) {
     val kcal: BigDecimal = energy.reduce(BigDecimal::add)
     val ratio: String by lazy { energyRatio(energy) }
 
+    fun shareDifference(index: Int, target: Target?): BigDecimal? {
+        if (kcal.signum() == 0 || target == null) return null
+        val ideal = target.quotas
+        val difference = energy[index] * ideal.kcal - ideal.energy[index] * kcal
+        return difference.movePointRight(2).divide(kcal * ideal.kcal, 1, HALF_UP)
+    }
+
     fun scale(factor: BigDecimal): Macros = Macros(grams.map { it * factor })
     operator fun plus(other: Macros): Macros = Macros(grams.zip(other.grams, BigDecimal::add))
     fun input(): String = grams.joinToString("/") { it.stripTrailingZeros().toPlainString() }
@@ -163,6 +170,25 @@ data class MeasurementEntry(
     fun toBodyProfile(): BodyProfile = BodyProfile(heightCm, weightKg, date)
 }
 
+enum class MealMetric(val label: String) {
+    FIBER("膳食纤维"), SALT("盐"), AMINO("氨基酸");
+
+    val inputKey get() = label + "评分"
+}
+
+enum class ScoreBand(val label: String) {
+    LOW("不足"), BALANCED("刚好"), HIGH("过多");
+
+    companion object {
+        fun of(score: Int): ScoreBand = when (score) {
+            in 0..1 -> LOW
+            in 2..3 -> BALANCED
+            in 4..5 -> HIGH
+            else -> error("评分须为 0 到 5")
+        }
+    }
+}
+
 data class MealExtras(
     val fiberG: BigDecimal? = null,
     val oilG: BigDecimal? = null,
@@ -170,14 +196,16 @@ data class MealExtras(
     val sodiumMg: BigDecimal? = null,
     val vitamins: String = "",
     val aminoAcids: String = "",
+    val scores: Map<MealMetric, Int> = emptyMap(),
 ) {
     val isEmpty: Boolean
-        get() = fiberG == null && oilG == null && saltG == null && sodiumMg == null &&
+        get() = scores.isEmpty() && fiberG == null && oilG == null && saltG == null && sodiumMg == null &&
             vitamins.isBlank() && aminoAcids.isBlank()
 
     fun toInputSegment(): String {
         if (isEmpty) return ""
         val parts = buildList {
+            scores.forEach { (metric, score) -> add("${metric.inputKey}:$score") }
             fiberG?.let { add("纤维:${it.display()}g") }
             oilG?.let { add("油:${it.display()}g") }
             saltG?.let { add("盐:${it.display()}g") }
@@ -188,14 +216,6 @@ data class MealExtras(
         return parts.joinToString(" ")
     }
 
-    fun toDisplayChips(): List<Pair<String, String>> = buildList {
-        fiberG?.let { add("膳食纤维" to "${it.display()} g") }
-        oilG?.let { add("烹调油" to "${it.display()} g") }
-        saltG?.let { add("食盐" to "${it.display()} g") }
-        sodiumMg?.let { add("钠" to "${it.display(0)} mg") }
-        if (vitamins.isNotBlank()) add("维生素" to vitamins)
-        if (aminoAcids.isNotBlank()) add("氨基酸" to aminoAcids)
-    }
 
     companion object {
         val EMPTY = MealExtras()
@@ -240,6 +260,14 @@ data class Day(
 ) {
     val total: Macros = meals.fold(Macros.ZERO) { sum, meal -> sum + meal.adjusted }
 
+    val dailyScores: Map<MealMetric, Int> by lazy {
+        MealMetric.entries.mapNotNull { metric ->
+            val scores = meals.mapNotNull { it.extras.scores[metric] }
+            if (scores.isEmpty()) null else metric to scores.sum().toBigDecimal()
+                .divide(scores.size.toBigDecimal(), 0, HALF_UP).toInt()
+        }.toMap()
+    }
+
     fun put(meal: Meal): Day = copy(
         meals = (meals.filterNot { it.id == meal.id } + meal).sortedWith(
             compareBy<Meal> { it.time }.thenBy { it.id.toString() }
@@ -266,6 +294,7 @@ data class DaySummary(
     val phase: Phase?,
     val dayType: DayType?,
     val searchKeywords: String = "",
+    val dailyScores: Map<MealMetric, Int> = emptyMap(),
 )
 
 data class PlanEntry(

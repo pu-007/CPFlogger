@@ -259,6 +259,58 @@ class JournalTest {
     }
 
     @Test
+    fun scoredMealsSurviveBackupAndUseOnlyRatedMealsInDailyAverages() {
+        val journal = Journal(folder.newFolder("ratings"))
+        val meal = meal("60/30/10 #午饭", "12:00", "1.2")
+        val first = parseMeal("60/30/10 | 膳食纤维评分:0 盐评分:5 氨基酸评分:3")!!.extras
+        val second = parseMeal("30/15/5 | 膳食纤维评分:3")!!.extras
+        journal.update(date) {
+            it.put(meal.copy(extras = first))
+                .put(meal.copy(id = UUID.randomUUID(), extras = second))
+                .put(meal.copy(id = UUID.randomUUID(), extras = parseMealExtras("纤维:4g 盐:2g")))
+        }
+        val restored = Journal(folder.newFolder("restored"))
+        restored.importMarkdownMap(journal.exportAllMarkdownFiles())
+        val expected = mapOf(MealMetric.FIBER to 2, MealMetric.SALT to 5, MealMetric.AMINO to 3)
+        assertEquals(expected, restored.listDaySummaries().single().dailyScores)
+        val saved = restored.load(date).meals.single { it.id == meal.id }
+        assertEquals(first, parseMeal(saved.toEditableInput())!!.extras)
+        for (bad in listOf("-1", "6", "2.5", "2g", "")) {
+            assertNull(parseMeal("1/2/3 | 盐评分:$bad"))
+        }
+        assertEquals(listOf("不足", "不足", "刚好", "刚好", "过多", "过多"),
+            (0..5).map { ScoreBand.of(it).label })
+        restored.update(date) { it.put(saved.copy(extras = second)) }
+        assertEquals(1, restored.importMarkdownMap(journal.exportAllMarkdownFiles()).conflicts.size)
+    }
+
+    @Test
+    fun guideHorizontalRulesAndPersonalNotesSurviveRoundTrip() {
+        val bundled = "# 指南\n\n---\n\n## 第二节\n\n---\n"
+        val note = "\r\n---\n我的批注  \r\n"
+        val body = ReferenceMarkdown.body(bundled)
+        assertTrue(body.contains("---\n\n## 第二节"))
+        val copy = ReferenceMarkdown.encode(bundled, note)
+        assertTrue(copy.contains(body))
+        assertEquals(note, ReferenceMarkdown.note(copy))
+        assertEquals(note, ReferenceMarkdown.note("# 旧副本\n---\n$note"))
+    }
+
+    @Test
+    fun fuzzyHighlightsIncludeEachTermAndShareDifferencesUseEnergy() {
+        val text = "饭前看基础代谢，再看饭前"
+        val hits = FuzzyMatcher.highlightRanges(text, "饭前 BMR")
+        assertEquals(listOf("饭前", "基础代谢", "饭前"), hits.map { text.substring(it) })
+        val spaced = "减脂 · 午饭前练"
+        assertEquals("减脂饭前", FuzzyMatcher.highlightRanges(spaced, "减脂饭前")
+            .joinToString("") { spaced.substring(it) })
+        val target = Target.fromRatio(2000.toBigDecimal(), parseMeal("5/3/2")!!.raw)
+        val macros = parseMeal("50/25/0")!!.raw
+        assertEquals(listOf("16.7", "3.3", "-20"), (0..2).map { macros.shareDifference(it, target)!!.display() })
+        assertNull(Macros.ZERO.shareDifference(0, target))
+    }
+
+    @Test
     fun latexFormatterFuzzyMatcherAndPromptTrailingSupplementWork() {
         // LaTeX fraction & symbols
         val nodes = LatexMathFormatter.parseDisplayNodes("\\text{BMI} = \\frac{\\text{体重 (kg)}}{\\text{身高 (m)}^2}")
@@ -281,7 +333,7 @@ class JournalTest {
         // Prompt ends with ---\n user supplement zone for voice input
         assertTrue(AiPromptDefaults.DEFAULT_PROMPT.contains("\n---\n"))
         assertTrue(AiPromptDefaults.DEFAULT_PROMPT.endsWith("\n"))
-        assertTrue(AiPromptDefaults.DEFAULT_PROMPT.contains("纤维:"))
+        assertTrue(AiPromptDefaults.DEFAULT_PROMPT.contains("膳食纤维评分:"))
 
         // Daily tips & dynamic cardio guidance
         val tip = SongSongKnowledgeBase.dailyTipFor(date)

@@ -247,7 +247,7 @@ class ReferenceRepository(
     fun loadDocument(path: String): ReferenceDocument {
         val meta = ReferenceCatalog.findByPath(path)
         val raw = readBundledRaw(meta.path)
-        val program = SplitBoundary.splitOrNull(raw)?.programZone ?: raw
+        val program = ReferenceMarkdown.body(raw)
         val userNote = journal.loadReferenceUserNote(meta.path)
         return ReferenceDocument(meta, program, userNote)
     }
@@ -266,7 +266,7 @@ class ReferenceRepository(
 
         for (meta in ReferenceCatalog.ALL_SHEETS) {
             val raw = runCatching { readBundledRaw(meta.path) }.getOrNull() ?: continue
-            val program = SplitBoundary.splitOrNull(raw)?.programZone ?: raw
+            val program = ReferenceMarkdown.body(raw)
             var currentHeading = meta.title
             var currentAnchor: String? = null
             var sheetHits = 0
@@ -297,7 +297,7 @@ class ReferenceRepository(
                 if (trimmed.isNotEmpty()) {
                     val lineScore = FuzzyMatcher.score(trimmed, q)
                     if (lineScore > 0) {
-                        val cleanSnippet = trimmed.replace("**", "").take(115)
+                        val cleanSnippet = trimmed.replace("**", "")
                         if (hits.none { it.meta.path == meta.path && it.sectionHeading == currentHeading && it.snippet == cleanSnippet }) {
                             hits += ReferenceSearchHit(
                                 meta = meta,

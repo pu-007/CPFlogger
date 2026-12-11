@@ -6,6 +6,7 @@ enum class CorrectionReason {
     MISSING_NUMBERS,
     TOO_MANY_NUMBERS,
     HAS_RANGE,
+    INVALID_SCORE,
     HAS_KCAL_UNIT,
     EMPTY_OR_UNRELATED,
 }
@@ -40,7 +41,7 @@ private val DECIMAL_REGEX = Regex(NUMBER_TOKEN)
 private val CODE_FENCE_REGEX = Regex("```(?:[a-zA-Z0-9_-]+)?\\s*([\\s\\S]*?)```")
 
 private val EXTRA_KEY_REGEX = Regex(
-    "(?:^|[\\s,，;；/]+)(膳食纤维|纤维|fiber|fib|烹调油|用油|油|oil|食盐|盐|salt|钠|sodium|na|维生素|维|vitamins?|vit|氨基酸|氨|aa|amino)\\s*[:：=]\\s*",
+    "(?:^|[\\s,，;；/]+)(膳食纤维评分|纤维评分|盐评分|氨基酸评分|膳食纤维|纤维|fiber|fib|烹调油|用油|油|oil|食盐|盐|salt|钠|sodium|na|维生素|维|vitamins?|vit|氨基酸|氨|aa|amino)\\s*[:：=]\\s*",
     RegexOption.IGNORE_CASE,
 )
 
@@ -53,12 +54,13 @@ data class Parsed(
     val extras: MealExtras = MealExtras.EMPTY,
 )
 
-fun parseMealExtras(segment: String): MealExtras {
+private fun readMealExtras(segment: String): MealExtras? {
     val clean = segment.trim()
     if (clean.isEmpty()) return MealExtras.EMPTY
     val matches = EXTRA_KEY_REGEX.findAll(clean).toList()
     if (matches.isEmpty()) return MealExtras.EMPTY
 
+    val scores = mutableMapOf<MealMetric, Int>()
     var fiberG: BigDecimal? = null
     var oilG: BigDecimal? = null
     var saltG: BigDecimal? = null
@@ -75,6 +77,17 @@ fun parseMealExtras(segment: String): MealExtras {
             .trim()
             .trimEnd(',', '，', ';', '；', '|', '｜')
             .trim()
+        val metric = when (key.removeSuffix("评分")) {
+            "膳食纤维", "纤维" -> MealMetric.FIBER
+            "盐", "食盐" -> MealMetric.SALT
+            "氨基酸", "氨" -> MealMetric.AMINO
+            else -> null
+        }
+        if (metric != null && key.endsWith("评分")) {
+            val score = rawVal.singleOrNull()?.digitToIntOrNull()?.takeIf { it in 0..5 } ?: return null
+            scores[metric] = score
+            continue
+        }
         if (rawVal.isEmpty()) continue
 
         fun numWithUnit(defaultMgToG: Boolean = false): BigDecimal? {
@@ -105,6 +118,7 @@ fun parseMealExtras(segment: String): MealExtras {
         }
     }
     return MealExtras(
+        scores = scores,
         fiberG = fiberG,
         oilG = oilG,
         saltG = saltG,
@@ -113,6 +127,8 @@ fun parseMealExtras(segment: String): MealExtras {
         aminoAcids = aminoAcids,
     )
 }
+
+fun parseMealExtras(segment: String): MealExtras = requireNotNull(readMealExtras(segment)) { "每项评分请填 0 到 5 的整数" }
 
 private fun parseSingleMealLine(line: String): Parsed? {
     val trimmed = line.trim().removeSurrounding("`").trim()
@@ -125,7 +141,7 @@ private fun parseSingleMealLine(line: String): Parsed? {
     val match = MEAL_LINE_REGEX.matchEntire(parts.first().trim()) ?: return null
     val grams = match.groupValues.drop(1).map(String::toBigDecimal)
     val cleanNote = parts.getOrElse(1) { "" }.trim().replace(Regex("[\\r\\n]+"), " ")
-    val extras = parseMealExtras(extrasPart)
+    val extras = readMealExtras(extrasPart) ?: return null
     return Parsed(Macros(grams), cleanNote, extras)
 }
 
@@ -159,6 +175,10 @@ fun diagnoseMealInput(input: String): ParseMealResult {
     val beforePipe = candidate.substringBefore('|').substringBefore('｜').trim()
     val valuesPart = beforePipe.substringBefore('#').substringBefore('＃').trim()
 
+    val extrasPart = candidate.replace('｜', '|').substringAfter('|', "")
+    if (readMealExtras(extrasPart) == null) {
+        return ParseMealResult.NeedsCorrection(input, CorrectionReason.INVALID_SCORE, "每项评分请填 0 到 5 的整数。")
+    }
     if (valuesPart.isEmpty()) {
         return ParseMealResult.NeedsCorrection(
             rawInput = input,

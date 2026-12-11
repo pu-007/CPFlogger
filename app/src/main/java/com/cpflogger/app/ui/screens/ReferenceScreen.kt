@@ -83,8 +83,11 @@ fun ReferenceScreen(
     val blocks = remember(processedMarkdown) { parseMarkdownBlocks(processedMarkdown) }
     val listState = rememberLazyListState()
 
-    LaunchedEffect(doc?.meta?.path, anchor, blocks.size, cardViewMode, mealSlotCards.size, closestWeightColHeader) {
-        if (anchor != null && blocks.isNotEmpty()) {
+    var jumpRequest by remember { mutableIntStateOf(0) }
+    LaunchedEffect(jumpRequest, doc?.meta?.path, anchor, blocks.size, cardViewMode, mealSlotCards.size, closestWeightColHeader) {
+        if (anchor == CARDIO_TOOL_ANCHOR) {
+            listState.scrollToItem(0)
+        } else if (anchor != null && blocks.isNotEmpty()) {
             val targetIdx = blocks.indexOfFirst { b ->
                 val bAnchor = when (b) {
                     is MdBlock.Heading -> b.anchor
@@ -111,11 +114,18 @@ fun ReferenceScreen(
         }
     }
 
+    fun openSheet(path: String, section: String?) {
+        if (doc?.meta?.path == path && anchor == section) jumpRequest++
+        showCatalogPicker = false
+        if (searchQuery.isNotEmpty()) onSearchQueryChange("")
+        onOpenSheet(path, section)
+    }
+
     fun openExternalOrRelative(href: String) {
         val currentPath = doc?.meta?.path ?: "好人松松/README.md"
         val resolved = ReferenceCatalog.resolveRelativeLink(currentPath, href)
         if (resolved != null) {
-            onOpenSheet(resolved.first, resolved.second)
+            openSheet(resolved.first, resolved.second)
         } else if (href.startsWith("http")) {
             runCatching { uriHandler.openUri(href) }
         }
@@ -140,7 +150,7 @@ fun ReferenceScreen(
                     OutlinedTextField(
                         value = searchQuery,
                         onValueChange = onSearchQueryChange,
-                        placeholder = { Text("模糊搜 22 篇指南：如 减脂饭前、番茄炒蛋、有氧心率、BMR…") },
+                        placeholder = { Text("搜索指南 · 心率、饭前、BMR", maxLines = 1, modifier = Modifier.horizontalScroll(rememberScrollState())) },
                         singleLine = true,
                         trailingIcon = {
                             if (searchQuery.isNotEmpty()) {
@@ -166,18 +176,18 @@ fun ReferenceScreen(
                     horizontalArrangement = Arrangement.spacedBy(6.dp),
                 ) {
                     AssistChip(
-                        onClick = { onOpenSheet("好人松松/README.md", null); showCatalogPicker = false },
+                        onClick = { openSheet("好人松松/README.md", null) },
                         label = { Text("📖 总目录") },
                     )
                     AssistChip(
-                        onClick = { onOpenSheet("好人松松/导读/视频精华与时间戳索引.md", null); showCatalogPicker = false },
+                        onClick = { openSheet("好人松松/导读/视频精华与时间戳索引.md", null) },
                         label = { Text("🎬 视频时间戳索引") },
                     )
                     AssistChip(
                         onClick = {
                             val pTag = if (activePlan?.phase == Phase.BULKING) "BULKING" else "CUTTING"
                             val slot = if (activePlan?.hasLifting == false && pTag == "CUTTING") "no_lift" else "before_dinner"
-                            ReferenceCatalog.findPlanSheet(pTag, slot)?.let { onOpenSheet(it.path, null) }
+                            ReferenceCatalog.findPlanSheet(pTag, slot)?.let { openSheet(it.path, null) }
                             showCatalogPicker = false
                         },
                         label = {
@@ -186,23 +196,23 @@ fun ReferenceScreen(
                         },
                     )
                     AssistChip(
-                        onClick = { onOpenSheet("好人松松/导读/食物避坑与定量速查.md", null); showCatalogPicker = false },
+                        onClick = { openSheet("好人松松/导读/食物避坑与定量速查.md", null) },
                         label = { Text("🍱 定量与避坑") },
                     )
                     AssistChip(
-                        onClick = { onOpenSheet("好人松松/有氧/16-有氧热量消耗.md", null); showCatalogPicker = false },
+                        onClick = { openSheet("好人松松/有氧/16-有氧热量消耗.md", null) },
                         label = { Text("🏃 表16 有氧") },
                     )
                     AssistChip(
-                        onClick = { onOpenSheet("好人松松/问答/17-减脂问答汇总.md", null); showCatalogPicker = false },
+                        onClick = { openSheet("好人松松/问答/17-减脂问答汇总.md", null) },
                         label = { Text("❓ 减脂26问") },
                     )
                     AssistChip(
-                        onClick = { onOpenSheet("好人松松/问答/18-增肌问答汇总.md", null); showCatalogPicker = false },
+                        onClick = { openSheet("好人松松/问答/18-增肌问答汇总.md", null) },
                         label = { Text("💪 增肌18问") },
                     )
                     AssistChip(
-                        onClick = { onOpenSheet("好人松松/计算依据/公式与口径对照.md", null); showCatalogPicker = false },
+                        onClick = { openSheet("好人松松/计算依据/公式与口径对照.md", null) },
                         label = { Text("📐 LaTeX公式") },
                     )
                 }
@@ -215,7 +225,7 @@ fun ReferenceScreen(
                         applyQuota = applyQuota,
                         cardViewMode = cardViewMode,
                         hasQuota = targetForQuota != null,
-                        onSwitchSheet = { onOpenSheet(it.path, null) },
+                        onSwitchSheet = { openSheet(it.path, null) },
                         onChangeDayFilter = { trainingRestFilter = it },
                         onToggleApplyQuota = onToggleApplyQuota,
                         onToggleCardView = { cardViewMode = !cardViewMode },
@@ -241,8 +251,7 @@ fun ReferenceScreen(
                 itemsIndexed(searchHits) { _, hit ->
                     Surface(
                         onClick = {
-                            onOpenSheet(hit.meta.path, hit.anchor)
-                            onSearchQueryChange("")
+                            openSheet(hit.meta.path, hit.anchor)
                         },
                         color = MaterialTheme.colorScheme.surface,
                         shape = RoundedCornerShape(14.dp),
@@ -250,15 +259,16 @@ fun ReferenceScreen(
                         modifier = Modifier.fillMaxWidth(),
                     ) {
                         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                            Text(
+                            RichMarkdownText(
+                                highlightKeyword = searchQuery,
                                 text = "${hit.meta.category} · ${hit.meta.title}",
                                 style = MaterialTheme.typography.labelMedium,
                                 color = MaterialTheme.colorScheme.primary,
                             )
-                            Text(
+                            RichMarkdownText(
                                 text = hit.sectionHeading,
-                                style = MaterialTheme.typography.titleMedium,
-                                fontWeight = FontWeight.Bold,
+                                highlightKeyword = searchQuery,
+                                style = MaterialTheme.typography.titleMedium.copy(fontWeight = FontWeight.Bold),
                             )
                             RichMarkdownText(
                                 text = hit.snippet,
@@ -332,7 +342,7 @@ fun ReferenceScreen(
                         val selected = s.path == doc?.meta?.path
                         Surface(
                             onClick = {
-                                onOpenSheet(s.path, null)
+                                openSheet(s.path, null)
                                 showCatalogPicker = false
                             },
                             color = if (selected) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surface,
@@ -368,6 +378,7 @@ fun ReferenceScreen(
                 // Embedded Interactive Mini-Apps at the top of Reference Screen
                 item(key = "embedded_mini_apps") {
                     ReferenceEmbeddedMiniApps(
+                        openCardio = anchor == CARDIO_TOOL_ANCHOR,
                         latestWeightKg = latestWeightKg,
                         currentTarget = targetForQuota,
                         onApplyWeeklyCardio = onApplyWeeklyCardio,
@@ -501,10 +512,9 @@ private fun SheetQuickSwitchBar(
     val curSlot = currentMeta.slotKey ?: "early_morning"
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        FlowRow(
-            Modifier.fillMaxWidth(),
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
             horizontalArrangement = Arrangement.spacedBy(6.dp),
-            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
             FilterChip(
                 selected = curPhase == "CUTTING",
@@ -524,24 +534,7 @@ private fun SheetQuickSwitchBar(
                 onClick = onToggleCardView,
                 label = { Text(if (cardViewMode) "🗂 分餐卡片" else "📄 仅原文") },
             )
-            if (hasQuota) {
-                FilterChip(
-                    selected = applyQuota,
-                    onClick = { onToggleApplyQuota(!applyQuota) },
-                    label = { Text(if (applyQuota) "✓ 代入我的克数" else "代入我的克数") },
-                )
-            }
-        }
-
-        val siblingSheets = remember(curPhase) {
-            ReferenceCatalog.ALL_SHEETS.filter { it.phaseTag == curPhase }
-        }
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .horizontalScroll(rememberScrollState()),
-            horizontalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
+            val siblingSheets = remember(curPhase) { ReferenceCatalog.ALL_SHEETS.filter { it.phaseTag == curPhase } }
             siblingSheets.forEach { s ->
                 FilterChip(
                     selected = s.path == currentMeta.path,
@@ -551,23 +544,27 @@ private fun SheetQuickSwitchBar(
             }
         }
 
-        if (currentMeta.slotKey != "no_lift") {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                FilterChip(
-                    selected = trainingRestFilter == 0,
-                    onClick = { onChangeDayFilter(0) },
-                    label = { Text("全篇") },
-                )
-                FilterChip(
-                    selected = trainingRestFilter == 1,
-                    onClick = { onChangeDayFilter(1) },
-                    label = { Text("🟢 力训日") },
-                )
-                FilterChip(
-                    selected = trainingRestFilter == 2,
-                    onClick = { onChangeDayFilter(2) },
-                    label = { Text("🔵 休息日") },
-                )
+        Row(
+            Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+            verticalAlignment = Alignment.CenterVertically,
+        ) {
+            if (hasQuota) {
+                FilterChip(selected = applyQuota, onClick = { onToggleApplyQuota(!applyQuota) },
+                    label = { Text("代入我的克数") })
+            }
+            if (currentMeta.slotKey != "no_lift") {
+                val labels = listOf("全篇", "力训日", "休息日")
+                SingleChoiceSegmentedButtonRow {
+                    labels.forEachIndexed { index, label ->
+                        SegmentedButton(
+                            selected = index == trainingRestFilter,
+                            onClick = { onChangeDayFilter(index) },
+                            shape = SegmentedButtonDefaults.itemShape(index, labels.size),
+                            icon = {},
+                        ) { Text(label) }
+                    }
+                }
             }
         }
     }

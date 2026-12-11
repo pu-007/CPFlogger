@@ -243,6 +243,7 @@ class Journal(val root: File) {
                 phase = day?.phase,
                 dayType = day?.dayType,
                 searchKeywords = keywords,
+                dailyScores = day?.dailyScores.orEmpty(),
             )
         }
     }
@@ -252,22 +253,14 @@ class Journal(val root: File) {
         val clean = refRelativePath.removePrefix("/")
         val file = File(root, "reference/$clean")
         if (!file.exists()) return ""
-        return runCatching { SplitBoundary.split(AtomicFiles.readUtf8Strict(file)).userNoteZone }.getOrDefault("")
+        return runCatching { ReferenceMarkdown.note(AtomicFiles.readUtf8Strict(file)) }.getOrDefault("")
     }
 
     @Synchronized
     fun saveReferenceUserCopy(refRelativePath: String, bundledMarkdown: String, userNote: String) {
         val clean = refRelativePath.removePrefix("/")
         val file = File(root, "reference/$clean")
-        val programZone = SplitBoundary.splitOrNull(bundledMarkdown)?.programZone ?: bundledMarkdown.trimEnd()
-        val combined = buildString {
-            append(programZone.trimEnd())
-            appendLine()
-            appendLine()
-            appendLine("---")
-            append(userNote)
-        }
-        AtomicFiles.writeAtomic(file, combined)
+        AtomicFiles.writeAtomic(file, ReferenceMarkdown.encode(bundledMarkdown, userNote))
     }
 
     @Synchronized
@@ -349,14 +342,13 @@ class Journal(val root: File) {
                     } else {
                         val localDay = runCatching { readDayFile(localFile) }.getOrNull()
                         if (localDay != null) {
-                            val sameMeals = localDay.meals.map { "${it.id}:${it.raw.input()}:${it.factor}:${it.time}:${it.note}" } ==
-                                incDay.meals.map { "${it.id}:${it.raw.input()}:${it.factor}:${it.time}:${it.note}" }
+                            val sameMeals = localDay.meals == incDay.meals
                             val sameNote = localDay.note == incDay.note
                             if (!sameMeals || !sameNote) {
                                 // Merge distinct meals by UUID if note wasn't divergently edited; otherwise surface conflict choice
                                 val bothNotesEdited = localDay.note.isNotBlank() && incDay.note.isNotBlank() && localDay.note != incDay.note
                                 val conflictingMealRevision = localDay.meals.any { lm ->
-                                    incDay.meals.any { im -> im.id == lm.id && (im.raw != lm.raw || im.factor != lm.factor || im.note != lm.note) }
+                                    incDay.meals.any { im -> im.id == lm.id && (im != lm) }
                                 }
                                 if (bothNotesEdited || conflictingMealRevision) {
                                     conflicts += ImportConflictItem(incDay.date, localDay, incDay)

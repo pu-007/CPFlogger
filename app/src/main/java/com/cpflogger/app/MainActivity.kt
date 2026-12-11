@@ -64,6 +64,8 @@ internal fun nowTime(): LocalTime = LocalTime.now().withSecond(0).withNano(0)
 class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
+        @Suppress("DEPRECATION")
+        setTaskDescription(android.app.ActivityManager.TaskDescription("碳蛋脂", R.mipmap.ic_launcher))
         enableEdgeToEdge()
         val model = ViewModelProvider(this)[DayModel::class.java]
         val clipboard = getSystemService(ClipboardManager::class.java)
@@ -108,6 +110,20 @@ private fun CpfAppRoot(
     var activeSheet by rememberSaveable {
         mutableStateOf(if (openMeasurementInitially) ActiveSheet.RECORD_WEIGHT else ActiveSheet.NONE)
     }
+    var setupDraft by rememberSaveable { mutableStateOf<SetupDraft?>(null) }
+    var returnToSetup by rememberSaveable { mutableStateOf(false) }
+    fun openSetup() {
+        if (setupDraft == null) setupDraft = SetupDraft.from(state.activePlan, state.latestBody)
+        activeSheet = ActiveSheet.QUICK_SETUP
+    }
+    fun returnFromReference() {
+        model.navigate(state.refReturnRoute ?: MainRoute.DAY)
+        if (returnToSetup) {
+            returnToSetup = false
+            openSetup()
+        }
+    }
+
     var mealSeed by rememberSaveable { mutableStateOf("") }
     var editingMealId by rememberSaveable { mutableStateOf("") }
     var quickTimeMealId by rememberSaveable { mutableStateOf("") }
@@ -160,7 +176,7 @@ private fun CpfAppRoot(
         if (drawerState.isOpen) {
             scope.launch { drawerState.close() }
         } else if (state.route == MainRoute.REFERENCE && state.refReturnRoute != null) {
-            model.navigate(state.refReturnRoute!!)
+            returnFromReference()
         } else {
             model.navigate(MainRoute.DAY)
         }
@@ -174,22 +190,27 @@ private fun CpfAppRoot(
             groupMode = state.preferences.historyGroupMode,
             onChangeGroupMode = { g -> model.updatePreferences({ it.copy(historyGroupMode = g) }) },
             onSelectToday = {
+                returnToSetup = false
                 scope.launch { drawerState.close() }
                 model.openDate(LocalDate.now(), switchToDayRoute = true)
             },
             onSelectStats = {
+                returnToSetup = false
                 scope.launch { drawerState.close() }
                 model.navigate(MainRoute.STATS)
             },
             onSelectReference = {
+                returnToSetup = false
                 scope.launch { drawerState.close() }
                 model.navigate(MainRoute.REFERENCE)
             },
             onSelectSettings = {
+                returnToSetup = false
                 scope.launch { drawerState.close() }
                 model.navigate(MainRoute.SETTINGS)
             },
             onSelectHistoryDate = { d ->
+                returnToSetup = false
                 scope.launch { drawerState.close() }
                 model.openDate(d, switchToDayRoute = true)
             },
@@ -268,7 +289,7 @@ private fun CpfAppRoot(
                             }
                         }
                         if (state.route == MainRoute.REFERENCE && state.refReturnRoute != null) {
-                            TextButton(onClick = { model.navigate(state.refReturnRoute!!) }) {
+                            TextButton(onClick = { returnFromReference() }) {
                                 Text("返回上一页")
                             }
                         }
@@ -340,7 +361,7 @@ private fun CpfAppRoot(
                                 DayPageContent(
                                     day = day,
                                     state = state,
-                                    onQuickSetupClick = { activeSheet = ActiveSheet.QUICK_SETUP },
+                                    onQuickSetupClick = ::openSetup,
                                     onRecordWeightClick = { activeSheet = ActiveSheet.RECORD_WEIGHT },
                                     onEditTargetClick = { activeSheet = ActiveSheet.EDIT_TARGET },
                                     onSwitchDayType = { newDt ->
@@ -420,7 +441,7 @@ private fun CpfAppRoot(
                                 anchor = state.currentRefAnchor,
                                 activePlan = state.activePlan,
                                 currentDayTarget = day?.target,
-                                latestWeightKg = state.latestBody?.weightKg,
+                                latestWeightKg = (if (returnToSetup) setupDraft?.weightText?.let(::decimal) else null) ?: state.latestBody?.weightKg,
                                 applyQuota = state.preferences.applyQuotaInReference,
                                 searchQuery = state.refSearchQuery,
                                 searchHits = state.refSearchHits,
@@ -437,7 +458,15 @@ private fun CpfAppRoot(
                                     }
                                 },
                                 onApplyWeeklyCardio = { weeklyKcal ->
-                                    model.applyCardioWeeklyKcal(weeklyKcal) {
+                                    if (returnToSetup || state.activePlan == null) {
+                                        setupDraft = (setupDraft ?: SetupDraft.from(state.activePlan, state.latestBody))
+                                            .copy(cardioText = weeklyKcal.display(0))
+                                        returnToSetup = false
+                                        model.navigate(MainRoute.DAY)
+                                        openSetup()
+                                        showFeedback("每周有氧已填入设置草稿")
+                                    } else model.applyCardioWeeklyKcal(weeklyKcal) {
+                                        if (state.refReturnRoute == MainRoute.SETTINGS) returnFromReference()
                                         showFeedback("已将每周 ${weeklyKcal.toPlainString()} kcal 有氧消耗同步到你的计划！")
                                     }
                                 },
@@ -473,7 +502,7 @@ private fun CpfAppRoot(
                                 onOpenCardioSheet = {
                                     model.openReference(
                                         path = "好人松松/有氧/16-有氧热量消耗.md",
-                                        anchor = null,
+                                        anchor = CARDIO_TOOL_ANCHOR,
                                         fromRoute = MainRoute.SETTINGS,
                                     )
                                 },
@@ -505,15 +534,18 @@ private fun CpfAppRoot(
         if (activeSheet == ActiveSheet.QUICK_SETUP) {
             QuickSetupBottomSheet(
                 existingPlan = state.activePlan,
-                existingBody = state.latestBody,
+                draft = setupDraft ?: SetupDraft.from(state.activePlan, state.latestBody),
+                onDraftChange = { setupDraft = it },
                 onDismiss = { activeSheet = ActiveSheet.NONE },
                 onOpenReference = { path, anchor ->
+                    returnToSetup = true
                     activeSheet = ActiveSheet.NONE
                     model.openReference(path, anchor, fromRoute = MainRoute.DAY)
                 },
                 onSavePlan = { plan ->
                     model.saveFullPlan(plan, recordBodyMeasurement = true, applyToCurrentToday = true) {
                         activeSheet = ActiveSheet.NONE
+                        setupDraft = null
                         showFeedback("🎉 一键设置完成！每日热量与碳蛋脂配额已生效")
                     }
                 },

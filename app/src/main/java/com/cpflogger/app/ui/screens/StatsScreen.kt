@@ -19,6 +19,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.cpflogger.app.domain.*
+import com.cpflogger.app.ui.components.ScoreRow
 import com.cpflogger.app.ui.theme.LocalCpfColors
 import java.math.BigDecimal
 import java.math.RoundingMode.HALF_UP
@@ -293,6 +294,9 @@ private fun DayDetailCharts(day: Day?) {
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
+            Text("当日三项评分 · 已评餐次均值", style = MaterialTheme.typography.labelMedium)
+            ScoreRow(day.dailyScores, showNumber = false)
+
             // Cumulative line by meal time + stacked bars per meal
             val primaryColor = MaterialTheme.colorScheme.primary
             val totalDayKcal = day.total.kcal.toFloat().coerceAtLeast(300f)
@@ -432,6 +436,15 @@ private fun RangeTrendCard(
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+
+            Text("三项评分 · 按日统计", style = MaterialTheme.typography.titleSmall)
+            MealMetric.entries.forEach { metric ->
+                val scores = recorded.mapNotNull { it.dailyScores[metric] }
+                val days = scores.groupingBy { ScoreBand.of(it) }.eachCount()
+                val counts = ScoreBand.entries.joinToString(" · ") { "${it.label} ${days[it] ?: 0} 天" }
+                Text("${metric.label}   " + if (scores.isEmpty()) "暂无评分" else counts,
+                    style = MaterialTheme.typography.bodyMedium)
+            }
 
             val maxKcal = remember(dates, summaryMap) {
                 val m1 = recorded.maxOfOrNull { it.adjustedMacros.kcal.toFloat() } ?: 0f

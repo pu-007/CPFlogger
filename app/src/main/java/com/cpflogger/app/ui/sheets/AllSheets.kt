@@ -16,30 +16,50 @@ import androidx.compose.ui.unit.dp
 import com.cpflogger.app.data.ImportConflictItem
 import com.cpflogger.app.domain.*
 import com.cpflogger.app.domain.Target
+import com.cpflogger.app.ui.components.ScoreRow
 import com.cpflogger.app.ui.theme.LocalCpfColors
 import java.math.BigDecimal
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.format.DateTimeFormatter
 
+data class SetupDraft(
+    val heightText: String,
+    val weightText: String,
+    val gender: Gender,
+    val ageText: String,
+    val phase: Phase,
+    val hasLifting: Boolean,
+    val trainingLevel: TrainingLevel,
+    val cardioText: String,
+    val factorText: String,
+) : java.io.Serializable {
+    companion object {
+        fun from(existingPlan: PlanEntry?, existingBody: BodyProfile?) = SetupDraft(
+            heightText = (existingBody?.heightCm ?: existingPlan?.heightCm ?: BigDecimal("170")).display(),
+            weightText = (existingBody?.weightKg ?: existingPlan?.weightKg ?: BigDecimal("68.0")).display(),
+            gender = existingPlan?.gender ?: Gender.MALE,
+            ageText = (existingPlan?.age ?: 26).toString(),
+            phase = existingPlan?.phase ?: Phase.CUTTING,
+            hasLifting = existingPlan?.hasLifting ?: true,
+            trainingLevel = existingPlan?.trainingLevel ?: TrainingLevel.INTERMEDIATE,
+            cardioText = (existingPlan?.weeklyCardioKcal ?: BigDecimal.ZERO).display(0),
+            factorText = (existingPlan?.factorFor() ?: BigDecimal("1.20")).display(2),
+        )
+    }
+}
+
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun QuickSetupBottomSheet(
     existingPlan: PlanEntry?,
-    existingBody: BodyProfile?,
+    draft: SetupDraft,
+    onDraftChange: (SetupDraft) -> Unit,
     onDismiss: () -> Unit,
     onOpenReference: (path: String, anchor: String?) -> Unit,
     onSavePlan: (PlanEntry) -> Unit,
 ) {
-    var heightText by rememberSaveable { mutableStateOf((existingBody?.heightCm ?: existingPlan?.heightCm ?: BigDecimal("170")).display()) }
-    var weightText by rememberSaveable { mutableStateOf((existingBody?.weightKg ?: existingPlan?.weightKg ?: BigDecimal("68.0")).display()) }
-    var gender by rememberSaveable { mutableStateOf(existingPlan?.gender ?: Gender.MALE) }
-    var ageText by rememberSaveable { mutableStateOf((existingPlan?.age ?: 26).toString()) }
-    var phase by rememberSaveable { mutableStateOf(existingPlan?.phase ?: Phase.CUTTING) }
-    var hasLifting by rememberSaveable { mutableStateOf(existingPlan?.hasLifting ?: true) }
-    var trainingLevel by rememberSaveable { mutableStateOf(existingPlan?.trainingLevel ?: TrainingLevel.INTERMEDIATE) }
-    var cardioText by rememberSaveable { mutableStateOf((existingPlan?.weeklyCardioKcal ?: BigDecimal.ZERO).display(0)) }
-    var factorText by rememberSaveable { mutableStateOf((existingPlan?.factorFor(phase) ?: BigDecimal("1.20")).display(2)) }
+    val (heightText, weightText, gender, ageText, phase, hasLifting, trainingLevel, cardioText, factorText) = draft
 
     val heightCm = decimal(heightText)?.takeIf { it > BigDecimal("80") && it < BigDecimal("250") }
     val weightKg = decimal(weightText)?.takeIf { it > BigDecimal("25") && it < BigDecimal("300") }
@@ -99,14 +119,14 @@ fun QuickSetupBottomSheet(
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
                     value = heightText,
-                    onValueChange = { heightText = it },
+                    onValueChange = { onDraftChange(draft.copy(heightText = it)) },
                     label = { Text("身高 (cm)") },
                     singleLine = true,
                     modifier = Modifier.weight(1f),
                 )
                 OutlinedTextField(
                     value = weightText,
-                    onValueChange = { weightText = it },
+                    onValueChange = { onDraftChange(draft.copy(weightText = it)) },
                     label = { Text("体重 (kg)") },
                     singleLine = true,
                     modifier = Modifier.weight(1f),
@@ -143,14 +163,14 @@ fun QuickSetupBottomSheet(
                     Gender.entries.forEach { g ->
                         FilterChip(
                             selected = gender == g,
-                            onClick = { gender = g },
+                            onClick = { onDraftChange(draft.copy(gender = g)) },
                             label = { Text(g.label) },
                         )
                     }
                 }
                 OutlinedTextField(
                     value = ageText,
-                    onValueChange = { ageText = it },
+                    onValueChange = { onDraftChange(draft.copy(ageText = it)) },
                     label = { Text("年龄 (岁)") },
                     singleLine = true,
                     modifier = Modifier.weight(1f),
@@ -162,18 +182,18 @@ fun QuickSetupBottomSheet(
                 Phase.entries.forEach { p ->
                     FilterChip(
                         selected = phase == p,
-                        onClick = { phase = p },
+                        onClick = { onDraftChange(draft.copy(phase = p)) },
                         label = { Text(p.label) },
                     )
                 }
                 FilterChip(
                     selected = hasLifting,
-                    onClick = { hasLifting = true },
+                    onClick = { onDraftChange(draft.copy(hasLifting = true)) },
                     label = { Text("每周力训 3–5 次") },
                 )
                 FilterChip(
                     selected = !hasLifting,
-                    onClick = { hasLifting = false },
+                    onClick = { onDraftChange(draft.copy(hasLifting = false)) },
                     label = { Text("平时不练") },
                 )
             }
@@ -183,7 +203,7 @@ fun QuickSetupBottomSheet(
                     TrainingLevel.entries.forEach { lv ->
                         FilterChip(
                             selected = trainingLevel == lv,
-                            onClick = { trainingLevel = lv },
+                            onClick = { onDraftChange(draft.copy(trainingLevel = lv)) },
                             label = { Text("${lv.label} (+${SongSongFormulaEngine.liftingBurnKcal(gender, lv).display(0)}kcal)") },
                         )
                     }
@@ -204,16 +224,16 @@ fun QuickSetupBottomSheet(
                     ) {
                         OutlinedTextField(
                             value = cardioText,
-                            onValueChange = { cardioText = it },
+                            onValueChange = { onDraftChange(draft.copy(cardioText = it)) },
                             label = { Text("每周有氧 (kcal/周)") },
                             singleLine = true,
                             modifier = Modifier.weight(1f),
                         )
                         FilledTonalButton(
-                            onClick = { onOpenReference("好人松松/有氧/16-有氧热量消耗.md", null) },
+                            onClick = { onOpenReference("好人松松/有氧/16-有氧热量消耗.md", CARDIO_TOOL_ANCHOR) },
                             shape = CircleShape,
                         ) {
-                            Text("🏃 查有氧表")
+                            Text("心率有氧速算")
                         }
                     }
                     Text(
@@ -231,7 +251,7 @@ fun QuickSetupBottomSheet(
             ) {
                 OutlinedTextField(
                     value = factorText,
-                    onValueChange = { factorText = it },
+                    onValueChange = { onDraftChange(draft.copy(factorText = it)) },
                     label = { Text("AI 防少算修正系数") },
                     singleLine = true,
                     modifier = Modifier.weight(1f),
@@ -243,7 +263,7 @@ fun QuickSetupBottomSheet(
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf("1.00" to "原值 ×1.00", "1.10" to "微调 ×1.10", "1.20" to "推荐 ×1.20", "1.25" to "套表 ×1.25").forEach { (v, lbl) ->
                     AssistChip(
-                        onClick = { factorText = v },
+                        onClick = { onDraftChange(draft.copy(factorText = v)) },
                         label = { Text(lbl) },
                     )
                 }
@@ -423,7 +443,7 @@ fun MealInputBottomSheet(
             OutlinedTextField(
                 value = text,
                 onValueChange = { text = it },
-                placeholder = { Text("例：60/30/10 #牛肉饭 | 纤维:4g 油:8g 盐:2.5g 维:缺维C 氨:完全") },
+                placeholder = { Text("例：60/30/10 #牛肉饭 | 膳食纤维评分:1 盐评分:4 氨基酸评分:3") },
                 modifier = Modifier.fillMaxWidth(),
             )
 
@@ -443,10 +463,10 @@ fun MealInputBottomSheet(
                 AssistChip(
                     onClick = {
                         if (!text.contains("|")) {
-                            text += " | 纤维:5g 油:8g 盐:2g 维:均衡 氨:完全"
+                            text += " | 膳食纤维评分: 盐评分: 氨基酸评分:"
                         }
                     },
-                    label = { Text(" +微营养/油盐模板 ") },
+                    label = { Text("＋ 三项评分") },
                 )
                 AssistChip(
                     onClick = {
@@ -512,12 +532,8 @@ fun MealInputBottomSheet(
                                     style = MaterialTheme.typography.bodyMedium,
                                     fontWeight = FontWeight.SemiBold,
                                 )
-                                if (!diagnosis.extras.isEmpty) {
-                                    Text(
-                                        text = "微营养：${diagnosis.extras.toInputSegment()}",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.primary,
-                                    )
+                                if (diagnosis.extras.scores.isNotEmpty()) {
+                                    ScoreRow(diagnosis.extras.scores)
                                 }
                             }
                         }

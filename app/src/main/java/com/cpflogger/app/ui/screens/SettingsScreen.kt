@@ -537,7 +537,7 @@ fun SettingsScreen(
                 }
             }
             Text(
-                text = "小技巧：推荐使用 Gemini 或蚂蚁阿福拍图估餐；提示词末尾已留 --- 换行补充区，粘贴后可直接语音补一句「米饭只吃一半/鸡腿去皮」。复制 AI 末尾代码块回 CPF 点「＋ 智能粘贴」1 秒入账（含可选纤维/油盐/维生素/氨基酸）。",
+                text = "小技巧：推荐使用 Gemini 或蚂蚁阿福拍图估餐；提示词末尾已留 --- 换行补充区，粘贴后可直接语音补一句「米饭只吃一半/鸡腿去皮」。复制 AI 末尾代码块回 CPF 点「＋ 智能粘贴」1 秒入账（含可选膳食纤维、盐和氨基酸评分）。",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )

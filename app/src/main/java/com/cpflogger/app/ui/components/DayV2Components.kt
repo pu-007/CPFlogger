@@ -3,6 +3,8 @@ package com.cpflogger.app.ui.components
 import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
+import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.CircleShape
@@ -19,6 +21,7 @@ import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
 import com.cpflogger.app.domain.*
+import com.cpflogger.app.domain.Target
 import com.cpflogger.app.ui.theme.LocalCpfColors
 import java.math.BigDecimal
 import java.time.LocalDate
@@ -85,7 +88,7 @@ fun BeginnerOnboardingCard(
                         color = MaterialTheme.colorScheme.onSurface,
                     )
                     Text(
-                        text = "3. 1 秒入账：复制 AI 最后给出的代码块（含碳蛋脂及可选纤维/油盐/维生素/氨基酸），回到这里点底部「＋ 智能粘贴」即可自动入账。",
+                        text = "3. 1 秒入账：复制 AI 最后给出的代码块（含碳蛋脂及可选膳食纤维、盐和氨基酸评分），回到这里点底部「＋ 智能粘贴」即可自动入账。",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -227,12 +230,10 @@ fun MorandiMacroIslandPill(
                 contentAlignment = Alignment.CenterStart,
             ) {
                 Text(
-                    text = "$symbol $label $gramsText",
+                    text = "$symbol $label\n$gramsText",
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold,
                     color = deepFg,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
                 )
             }
             // Segment 2: 占已吃 % (medium tone)
@@ -273,14 +274,69 @@ fun MorandiMacroIslandPill(
     }
 }
 
-/**
- * Upgraded MealEntryCard featuring:
- * - External expand/collapse support (for one-tap "全部展开 / 全部折叠")
- * - Interactive clickable preview pills for Time (opens Clock TimePicker!) and Name (opens quick inline rename!)
- * - Raw & Adjusted displayed cleanly on two separate lines, with Energy Ratio placed vertically on the left separated by a divider
- * - 3-family Morandi Dynamic-Island segmented pills for Carbs / Protein / Fat (grams | 占已吃 | 占配额)
- * - Micronutrient & fiber/oil/salt/vitamin/amino-acid tags display when present
- */
+@Composable
+private fun CompactPill(text: String, ink: Color, background: Color = ink.copy(alpha = 0.10f)) {
+    Surface(shape = CircleShape, color = background) {
+        Text(text, color = ink, style = MaterialTheme.typography.labelMedium, maxLines = 1,
+            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
+    }
+}
+
+@Composable
+private fun CompactPillRow(content: @Composable RowScope.() -> Unit) {
+    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+        horizontalArrangement = Arrangement.spacedBy(5.dp),
+        verticalAlignment = Alignment.CenterVertically, content = content)
+}
+
+@Composable
+private fun differenceColor(direction: Int): Color {
+    val dark = MaterialTheme.colorScheme.background.red < 0.2f
+    return when {
+        direction > 0 -> if (dark) Color(0xFFE8B3B3) else Color(0xFF925859)
+        direction < 0 -> LocalCpfColors.current.proteinDeep
+        else -> MaterialTheme.colorScheme.primary
+    }
+}
+
+@Composable
+fun EnergyShareRow(macros: Macros, target: Target?, showShare: Boolean) {
+    val parts = macros.ratio.removePrefix("≈").split(':')
+    CompactPillRow {
+        NUTRIENT_LABELS.forEachIndexed { index, label ->
+            val difference = macros.shareDifference(index, target)
+            val sign = difference?.signum() ?: 0
+            val delta = when {
+                difference == null -> "—"
+                sign == 0 -> "持平"
+                sign > 0 -> "+${difference.display()}"
+                else -> difference.display()
+            }
+            val share = if (showShare) " ${parts.getOrNull(index) ?: "—"}" else ""
+            val comparison = if (difference == null && showShare) "" else " $delta"
+            CompactPill("$label$share$comparison", if (difference == null) MaterialTheme.colorScheme.onSurfaceVariant else differenceColor(sign))
+        }
+    }
+}
+
+@Composable
+fun ScoreRow(scores: Map<MealMetric, Int>, showNumber: Boolean = true) {
+    CompactPillRow {
+        MealMetric.entries.forEach { metric ->
+            val score = scores[metric]
+            val band = score?.let(ScoreBand::of)
+            val color = when (band) {
+                ScoreBand.LOW -> differenceColor(-1)
+                ScoreBand.HIGH -> differenceColor(1)
+                ScoreBand.BALANCED -> differenceColor(0)
+                null -> MaterialTheme.colorScheme.onSurfaceVariant
+            }
+            val value = if (score == null) "—" else if (showNumber) "$score" else band!!.label
+            CompactPill("${metric.label} $value", color)
+        }
+    }
+}
+
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun MealEntryCardV2(
@@ -341,14 +397,14 @@ fun MealEntryCardV2(
                 Surface(
                     onClick = onQuickEditName,
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    shape = CircleShape,
+                    shape = RoundedCornerShape(12.dp),
                     modifier = Modifier.weight(1f),
                 ) {
                     Text(
                         text = if (meal.note.isBlank()) "✏️ 添加菜名" else "✏️ ${meal.note}",
                         style = MaterialTheme.typography.bodyMedium,
                         color = if (meal.note.isBlank()) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
-                        maxLines = 1,
+                        maxLines = if (expanded) Int.MAX_VALUE else 1,
                         overflow = TextOverflow.Ellipsis,
                         modifier = Modifier.padding(horizontal = 10.dp, vertical = 5.dp),
                     )
@@ -361,198 +417,27 @@ fun MealEntryCardV2(
                 )
             }
 
-            // Second Row: Total Meal Dynamic-Island pill (占已吃 | 占配额) + Factor Badge
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                // Meal total calorie share pill
-                Surface(
-                    shape = CircleShape,
-                    border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant),
-                ) {
-                    Row(Modifier.height(IntrinsicSize.Min), verticalAlignment = Alignment.CenterVertically) {
-                        Box(
-                            Modifier
-                                .background(MaterialTheme.colorScheme.primary)
-                                .padding(horizontal = 9.dp, vertical = 3.dp)
-                        ) {
-                            Text(
-                                text = "已吃 ${percent(meal.adjusted.kcal, day.total.kcal)}",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onPrimary,
-                            )
-                        }
-                        Box(
-                            Modifier
-                                .background(MaterialTheme.colorScheme.primaryContainer)
-                                .padding(horizontal = 9.dp, vertical = 3.dp)
-                        ) {
-                            Text(
-                                text = "配额 ${percent(meal.adjusted.kcal, day.target?.kcal)}",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            )
-                        }
-                    }
-                }
-
-                val isExact = meal.isExactWeight || meal.factor.compareTo(BigDecimal.ONE) == 0
-                Surface(
-                    onClick = onToggleExactFactor,
-                    color = if (isExact) MaterialTheme.colorScheme.surfaceContainerHigh else MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                    shape = CircleShape,
-                ) {
-                    Text(
-                        text = if (isExact) "原值 ×1.00" else "系数 ×${meal.factor.display(2)}",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = if (isExact) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onPrimaryContainer,
-                        modifier = Modifier.padding(horizontal = 9.dp, vertical = 3.dp),
-                    )
-                }
-
-                if (!meal.extras.isEmpty && !expanded) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        shape = CircleShape,
-                    ) {
-                        Text(
-                            text = "🥗 含微营养/油盐",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 3.dp),
-                        )
-                    }
-                }
+            CompactPillRow {
+                val ink = MaterialTheme.colorScheme.onSurfaceVariant
+                CompactPill("已吃 ${percent(meal.adjusted.kcal, day.total.kcal)}", ink)
+                CompactPill("配额 ${percent(meal.adjusted.kcal, day.target?.kcal)}", ink)
+                if (expanded) CompactPill("系数 ×${meal.factor.display(2)}", ink)
             }
+            val ratioLabel = if (meal.adjusted.ratio.startsWith("≈")) "本餐近似供能比" else "本餐供能比"
+            Text(if (day.target == null) ratioLabel else "$ratioLabel · 与目标相差的百分点",
+                style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            EnergyShareRow(meal.adjusted, day.target, showShare = true)
 
             if (expanded) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-
-                // Spec: 原始 / 计入 分两行显示；供能比竖着显示在碳蛋脂三个前面并单独分隔出来
-                Surface(
-                    color = MaterialTheme.colorScheme.surfaceContainerLow,
-                    shape = RoundedCornerShape(14.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    Row(
-                        Modifier
-                            .fillMaxWidth()
-                            .height(IntrinsicSize.Min)
-                            .padding(10.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        // Left vertical Energy Ratio block (standalone & separated!)
-                        val ratioParts = remember(meal.adjusted.ratio) {
-                            val cleaned = meal.adjusted.ratio.removePrefix("≈").trim()
-                            val isApprox = meal.adjusted.ratio.startsWith("≈")
-                            isApprox to cleaned.split(':')
-                        }
-                        Column(
-                            horizontalAlignment = Alignment.CenterHorizontally,
-                            verticalArrangement = Arrangement.Center,
-                            modifier = Modifier
-                                .width(56.dp)
-                                .padding(end = 6.dp),
-                        ) {
-                            Text(
-                                text = if (ratioParts.first) "供能比≈" else "供能比",
-                                style = MaterialTheme.typography.labelMedium.copy(fontSize = 11.sp),
-                                color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            )
-                            Spacer(Modifier.height(2.dp))
-                            if (ratioParts.second.size == 3) {
-                                Text(
-                                    text = "碳 ${ratioParts.second[0]}",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (isDark) ext.carbs else ext.carbsDeep,
-                                )
-                                Text(
-                                    text = "蛋 ${ratioParts.second[1]}",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (isDark) ext.protein else ext.proteinDeep,
-                                )
-                                Text(
-                                    text = "脂 ${ratioParts.second[2]}",
-                                    style = MaterialTheme.typography.labelMedium,
-                                    fontWeight = FontWeight.Bold,
-                                    color = if (isDark) ext.fat else ext.fatDeep,
-                                )
-                            } else {
-                                Text(
-                                    text = meal.adjusted.ratio,
-                                    style = MaterialTheme.typography.labelLarge,
-                                    fontWeight = FontWeight.Bold,
-                                )
-                            }
-                        }
-
-                        // Vertical Separator
-                        Box(
-                            Modifier
-                                .width(1.dp)
-                                .fillMaxHeight()
-                                .background(MaterialTheme.colorScheme.outlineVariant)
-                        )
-
-                        // Right: Two distinct lines for 原始 and 计入
-                        Column(
-                            Modifier
-                                .weight(1f)
-                                .padding(start = 10.dp),
-                            verticalArrangement = Arrangement.spacedBy(5.dp),
-                        ) {
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Surface(
-                                    color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                                    shape = RoundedCornerShape(6.dp),
-                                ) {
-                                    Text(
-                                        text = "原始",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                    )
-                                }
-                                Text(
-                                    text = "${meal.raw.displaySlash()} g · ${meal.raw.kcal.display(0)} kcal",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                                )
-                            }
-                            Row(
-                                verticalAlignment = Alignment.CenterVertically,
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                Surface(
-                                    color = MaterialTheme.colorScheme.primaryContainer,
-                                    shape = RoundedCornerShape(6.dp),
-                                ) {
-                                    Text(
-                                        text = "计入",
-                                        style = MaterialTheme.typography.labelMedium,
-                                        fontWeight = FontWeight.Bold,
-                                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                        modifier = Modifier.padding(horizontal = 6.dp, vertical = 2.dp),
-                                    )
-                                }
-                                Text(
-                                    text = "${meal.adjusted.displaySlash()} g · ${meal.adjusted.kcal.display(0)} kcal（×${meal.factor.display(2)}）",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                    color = MaterialTheme.colorScheme.onSurface,
-                                )
-                            }
-                        }
-                    }
-                }
+                Text("原始  ${meal.raw.displaySlash()} g · ${meal.raw.kcal.display(0)} kcal",
+                    style = MaterialTheme.typography.bodyMedium)
+                Text("计入  ${meal.adjusted.displaySlash()} g · ${meal.adjusted.kcal.display(0)} kcal",
+                    style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
+                val ratio = meal.adjusted.ratio
+                val parts = ratio.removePrefix("≈").split(':')
+                Text(if (ratio.startsWith("≈")) "近似供能比" else "供能比",
+                    style = MaterialTheme.typography.labelMedium)
 
                 // Morandi 3-Family Dynamic-Island Segmented Pills for Carbs, Protein, Fat
                 val families = listOf(
@@ -569,7 +454,7 @@ fun MealEntryCardV2(
                         val seg3Bg = cLight
                         val seg3Fg = cDeep
                         MorandiMacroIslandPill(
-                            symbol = NUTRIENT_SYMBOLS[idx],
+                            symbol = "${parts.getOrNull(idx) ?: "—"} ${NUTRIENT_SYMBOLS[idx]}",
                             label = name,
                             gramsText = "${amount.display()}g",
                             eatenPercent = percent(amount, day.total.grams[idx]),
@@ -584,56 +469,24 @@ fun MealEntryCardV2(
                     }
                 }
 
-                // Micronutrients, Fiber, Oil, Salt, Vitamins, Amino Acids display!
-                val extraChips = remember(meal.extras) { meal.extras.toDisplayChips() }
-                if (extraChips.isNotEmpty()) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceContainerLow,
-                        shape = RoundedCornerShape(12.dp),
-                        modifier = Modifier.fillMaxWidth(),
-                    ) {
-                        Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                            Text(
-                                text = "🥗 微营养素 · 纤维 / 油盐 / 维矿 / 氨基酸",
-                                style = MaterialTheme.typography.labelMedium,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                            FlowRow(
-                                horizontalArrangement = Arrangement.spacedBy(6.dp),
-                                verticalArrangement = Arrangement.spacedBy(6.dp),
-                            ) {
-                                extraChips.forEach { (k, v) ->
-                                    Surface(
-                                        color = MaterialTheme.colorScheme.surface,
-                                        shape = CircleShape,
-                                        border = BorderStroke(0.8.dp, MaterialTheme.colorScheme.outlineVariant),
-                                    ) {
-                                        Text(
-                                            text = "$k：$v",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = MaterialTheme.colorScheme.onSurface,
-                                            modifier = Modifier.padding(horizontal = 9.dp, vertical = 4.dp),
-                                        )
-                                    }
-                                }
-                            }
-                        }
-                    }
+                ScoreRow(meal.extras.scores)
+                var actionsOpen by rememberSaveable(meal.id.toString()) { mutableStateOf(false) }
+                TextButton(onClick = { actionsOpen = !actionsOpen }) {
+                    Text(if (actionsOpen) "收起餐次操作 ▴" else "餐次操作 ▾")
                 }
-
-                // Action Bar
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton(onClick = onQuickEditTime) { Text("🕒 改时间") }
-                    TextButton(onClick = onQuickEditName) { Text("✏️ 改菜名") }
-                    TextButton(onClick = onToggleExactFactor) {
-                        Text(if (meal.factor.compareTo(BigDecimal.ONE) == 0) "恢复系数" else "按原值 ×1.00")
+                if (actionsOpen) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                        TextButton(onClick = onQuickEditTime) { Text("🕒 改时间") }
+                        TextButton(onClick = onQuickEditName) { Text("✏️ 改菜名") }
+                        TextButton(onClick = onToggleExactFactor) {
+                            Text(if (meal.factor.compareTo(BigDecimal.ONE) == 0) "恢复系数" else "按原值 ×1.00")
+                        }
+                        TextButton(onClick = onEditContent) { Text("编辑明细") }
+                        TextButton(
+                            onClick = onDelete,
+                            colors = ButtonDefaults.textButtonColors(contentColor = ext.gentleError),
+                        ) { Text("删除") }
                     }
-                    TextButton(onClick = onEditContent) { Text("编辑明细") }
-                    TextButton(
-                        onClick = onDelete,
-                        colors = ButtonDefaults.textButtonColors(contentColor = ext.gentleError),
-                    ) { Text("删除") }
                 }
             }
         }
