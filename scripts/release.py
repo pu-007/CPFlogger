@@ -28,6 +28,8 @@ def publish_github_release(version: str, tag: str, apk_path: Path, notes: str) -
     if not apk_path.is_file():
         sys.exit(f"未找到安装包：{apk_path}")
 
+    notes = notes.rstrip() + "\n\n详细见 CHANGELOG"
+
     remotes = git("remote").splitlines()
     if "origin" not in remotes:
         sys.exit("未配置 git remote origin，无法推送并创建 GitHub Release。")
