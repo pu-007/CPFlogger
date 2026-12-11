@@ -82,6 +82,10 @@ def publish(version: str, notes: str, digest: str) -> None:
     run("git", "push", "--atomic", "origin", f"HEAD:refs/heads/{branch}", f"refs/tags/{tag}")
     info = release_info(tag)
     if info is None:
+        previous = subprocess.run(["git", "rev-parse", "-q", "--verify", f"refs/tags/{tag}"],
+                                  cwd=ROOT, text=True, capture_output=True)
+        if previous.returncode == 0:
+            sys.exit("该版本标签已推送但 Release 不存在。请检查网络与权限后重试，标签不会被覆盖。")
         with tempfile.TemporaryDirectory() as directory:
             body = Path(directory) / "notes.md"
             body.write_text(notes)
