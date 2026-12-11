@@ -90,7 +90,7 @@ def release(version: str, publish_github: bool) -> None:
     try:
         path.write_text(version + "\n")
         subprocess.run(["just", "test", "build"], check=True)
-        notes = collect_commit_notes(prev_tag, tag)
+        notes = collect_commit_notes(prev_tag, "HEAD")
         subprocess.run(
             ["gh", "release", "view", tag],
             stdout=subprocess.DEVNULL,
