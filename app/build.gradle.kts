@@ -22,6 +22,9 @@ android {
     sourceSets {
         getByName("main").assets.directories.add("../reference")
     }
+    androidResources {
+        ignoreAssetsPatterns += listOf("!好人松松-src", "!*.mp4", "!*.xlsx", "!*.srt", "!*Zone.Identifier*")
+    }
     buildFeatures { compose = true }
     buildTypes { release { signingConfig = signingConfigs.getByName("debug") } }
 }

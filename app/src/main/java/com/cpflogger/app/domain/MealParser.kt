@@ -11,7 +11,12 @@ enum class CorrectionReason {
 }
 
 sealed interface ParseMealResult {
-    data class Success(val raw: Macros, val note: String) : ParseMealResult
+    data class Success(
+        val raw: Macros,
+        val note: String,
+        val extras: MealExtras = MealExtras.EMPTY,
+    ) : ParseMealResult
+
     data class NeedsCorrection(
         val rawInput: String,
         val reason: CorrectionReason,
@@ -34,26 +39,101 @@ private val MEAL_LINE_REGEX = Regex(
 private val DECIMAL_REGEX = Regex(NUMBER_TOKEN)
 private val CODE_FENCE_REGEX = Regex("```(?:[a-zA-Z0-9_-]+)?\\s*([\\s\\S]*?)```")
 
+private val EXTRA_KEY_REGEX = Regex(
+    "(?:^|[\\s,，;；/]+)(膳食纤维|纤维|fiber|fib|烹调油|用油|油|oil|食盐|盐|salt|钠|sodium|na|维生素|维|vitamins?|vit|氨基酸|氨|aa|amino)\\s*[:：=]\\s*",
+    RegexOption.IGNORE_CASE,
+)
+
 fun decimal(text: String): BigDecimal? =
     text.trim().takeIf { it.matches(DECIMAL_REGEX) }?.toBigDecimalOrNull()
 
-data class Parsed(val raw: Macros, val note: String)
+data class Parsed(
+    val raw: Macros,
+    val note: String,
+    val extras: MealExtras = MealExtras.EMPTY,
+)
+
+fun parseMealExtras(segment: String): MealExtras {
+    val clean = segment.trim()
+    if (clean.isEmpty()) return MealExtras.EMPTY
+    val matches = EXTRA_KEY_REGEX.findAll(clean).toList()
+    if (matches.isEmpty()) return MealExtras.EMPTY
+
+    var fiberG: BigDecimal? = null
+    var oilG: BigDecimal? = null
+    var saltG: BigDecimal? = null
+    var sodiumMg: BigDecimal? = null
+    var vitamins = ""
+    var aminoAcids = ""
+
+    for (idx in matches.indices) {
+        val m = matches[idx]
+        val key = m.groupValues[1].lowercase()
+        val valStart = m.range.last + 1
+        val valEnd = if (idx + 1 < matches.size) matches[idx + 1].range.first else clean.length
+        val rawVal = clean.substring(valStart, valEnd)
+            .trim()
+            .trimEnd(',', '，', ';', '；', '|', '｜')
+            .trim()
+        if (rawVal.isEmpty()) continue
+
+        fun numWithUnit(defaultMgToG: Boolean = false): BigDecimal? {
+            val numMatch = DECIMAL_REGEX.find(rawVal) ?: return null
+            val n = numMatch.groupValues[1].toBigDecimalOrNull() ?: return null
+            val suffix = rawVal.substring(numMatch.range.last + 1).trim().lowercase()
+            return if (defaultMgToG && (suffix.startsWith("mg") || suffix.startsWith("毫克"))) {
+                n.movePointLeft(3)
+            } else n
+        }
+
+        when (key) {
+            "膳食纤维", "纤维", "fiber", "fib" -> fiberG = numWithUnit()
+            "烹调油", "用油", "油", "oil" -> oilG = numWithUnit()
+            "食盐", "盐", "salt" -> saltG = numWithUnit(defaultMgToG = true)
+            "钠", "sodium", "na" -> {
+                val numMatch = DECIMAL_REGEX.find(rawVal)
+                val n = numMatch?.groupValues?.get(1)?.toBigDecimalOrNull()
+                if (n != null) {
+                    val suffix = rawVal.substring(numMatch.range.last + 1).trim().lowercase()
+                    sodiumMg = if ((suffix == "g" || suffix == "克") && n < BigDecimal("50")) {
+                        n.movePointRight(3)
+                    } else n
+                }
+            }
+            "维生素", "维", "vitamin", "vitamins", "vit" -> vitamins = rawVal.replace(Regex("[\\r\\n]+"), " ")
+            "氨基酸", "氨", "aa", "amino" -> aminoAcids = rawVal.replace(Regex("[\\r\\n]+"), " ")
+        }
+    }
+    return MealExtras(
+        fiberG = fiberG,
+        oilG = oilG,
+        saltG = saltG,
+        sodiumMg = sodiumMg,
+        vitamins = vitamins,
+        aminoAcids = aminoAcids,
+    )
+}
 
 private fun parseSingleMealLine(line: String): Parsed? {
     val trimmed = line.trim().removeSurrounding("`").trim()
     if (trimmed.isEmpty()) return null
-    val parts = trimmed.split('#', '＃', limit = 2)
+    val pipeSplit = trimmed.split('|', '｜', limit = 2)
+    val mainPart = pipeSplit[0].trim()
+    val extrasPart = pipeSplit.getOrElse(1) { "" }.trim()
+
+    val parts = mainPart.split('#', '＃', limit = 2)
     val match = MEAL_LINE_REGEX.matchEntire(parts.first().trim()) ?: return null
     val grams = match.groupValues.drop(1).map(String::toBigDecimal)
     val cleanNote = parts.getOrElse(1) { "" }.trim().replace(Regex("[\\r\\n]+"), " ")
-    return Parsed(Macros(grams), cleanNote)
+    val extras = parseMealExtras(extrasPart)
+    return Parsed(Macros(grams), cleanNote, extras)
 }
 
 fun parseMeal(input: String): Parsed? {
     val trimmed = input.trim()
     if (trimmed.isEmpty()) return null
 
-    // 1. Prefer fenced Markdown code blocks (e.g. ```text\n60/30/10 #牛肉饭\n```) from AI replies.
+    // 1. Prefer fenced Markdown code blocks (e.g. ```text\n60/30/10 #牛肉饭 | 纤维:4g 油:8g\n```) from AI replies.
     val fencedMatches = CODE_FENCE_REGEX.findAll(trimmed).toList()
     if (fencedMatches.isNotEmpty()) {
         for (block in fencedMatches.asReversed()) {
@@ -72,11 +152,12 @@ fun parseMeal(input: String): Parsed? {
 }
 
 fun diagnoseMealInput(input: String): ParseMealResult {
-    parseMeal(input)?.let { return ParseMealResult.Success(it.raw, it.note) }
+    parseMeal(input)?.let { return ParseMealResult.Success(it.raw, it.note, it.extras) }
 
     val candidate = CODE_FENCE_REGEX.findAll(input).lastOrNull()?.groupValues?.get(1)?.trim()
         ?: input.trim()
-    val valuesPart = candidate.substringBefore('#').substringBefore('＃').trim()
+    val beforePipe = candidate.substringBefore('|').substringBefore('｜').trim()
+    val valuesPart = beforePipe.substringBefore('#').substringBefore('＃').trim()
 
     if (valuesPart.isEmpty()) {
         return ParseMealResult.NeedsCorrection(

@@ -163,6 +163,45 @@ data class MeasurementEntry(
     fun toBodyProfile(): BodyProfile = BodyProfile(heightCm, weightKg, date)
 }
 
+data class MealExtras(
+    val fiberG: BigDecimal? = null,
+    val oilG: BigDecimal? = null,
+    val saltG: BigDecimal? = null,
+    val sodiumMg: BigDecimal? = null,
+    val vitamins: String = "",
+    val aminoAcids: String = "",
+) {
+    val isEmpty: Boolean
+        get() = fiberG == null && oilG == null && saltG == null && sodiumMg == null &&
+            vitamins.isBlank() && aminoAcids.isBlank()
+
+    fun toInputSegment(): String {
+        if (isEmpty) return ""
+        val parts = buildList {
+            fiberG?.let { add("纤维:${it.display()}g") }
+            oilG?.let { add("油:${it.display()}g") }
+            saltG?.let { add("盐:${it.display()}g") }
+            sodiumMg?.let { add("钠:${it.display(0)}mg") }
+            if (vitamins.isNotBlank()) add("维:$vitamins")
+            if (aminoAcids.isNotBlank()) add("氨:$aminoAcids")
+        }
+        return parts.joinToString(" ")
+    }
+
+    fun toDisplayChips(): List<Pair<String, String>> = buildList {
+        fiberG?.let { add("膳食纤维" to "${it.display()} g") }
+        oilG?.let { add("烹调油" to "${it.display()} g") }
+        saltG?.let { add("食盐" to "${it.display()} g") }
+        sodiumMg?.let { add("钠" to "${it.display(0)} mg") }
+        if (vitamins.isNotBlank()) add("维生素" to vitamins)
+        if (aminoAcids.isNotBlank()) add("氨基酸" to aminoAcids)
+    }
+
+    companion object {
+        val EMPTY = MealExtras()
+    }
+}
+
 data class Meal(
     val raw: Macros,
     val note: String,
@@ -171,12 +210,20 @@ data class Meal(
     val isExactWeight: Boolean = factor.compareTo(BigDecimal.ONE) == 0,
     val id: UUID = UUID.randomUUID(),
     val zone: ZoneId = ZoneId.systemDefault(),
+    val extras: MealExtras = MealExtras.EMPTY,
 ) {
     init {
         require(factor.signum() > 0) { "修正系数必须大于零" }
     }
 
     val adjusted: Macros = raw.scale(factor)
+
+    fun toEditableInput(): String = buildString {
+        append(raw.input())
+        if (note.isNotBlank()) append(" #").append(note)
+        val seg = extras.toInputSegment()
+        if (seg.isNotBlank()) append(" | ").append(seg)
+    }
 }
 
 data class Day(
@@ -280,6 +327,7 @@ data class UserPreferences(
     val historyGroupMode: HistoryGroupMode = HistoryGroupMode.MONTH,
     val lastReferencePath: String = "好人松松/README.md",
     val applyQuotaInReference: Boolean = true,
+    val onboardingDismissed: Boolean = false,
 )
 
 fun energyRatio(values: List<BigDecimal>): String {

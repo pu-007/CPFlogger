@@ -225,4 +225,93 @@ class JournalTest {
         assertTrue(runCatching { Journal(folder.root).update(date) { it.copy(note = "new") } }.isFailure)
         assertEquals("原始内容", file.readText())
     }
+
+    @Test
+    fun micronutrientExtrasSyntaxParsesAndRoundTripsMarkdown() {
+        val aiReply = """
+            拆解：米饭 200g，熟瘦牛肉 120g，炒菜油 8g
+            ```text
+            60/30/10 #牛肉饭 | 纤维:4.5g 油:8g 盐:2.5g 钠:980mg 维:缺维C/少绿叶菜 氨:完全(牛肉)
+            ```
+        """.trimIndent()
+        val parsed = parseMeal(aiReply)
+        assertNotNull(parsed)
+        assertEquals("60/30/10", parsed!!.raw.displaySlash())
+        assertEquals("牛肉饭", parsed.note)
+        assertEquals("4.5", parsed.extras.fiberG?.display())
+        assertEquals("8", parsed.extras.oilG?.display())
+        assertEquals("2.5", parsed.extras.saltG?.display())
+        assertEquals("980", parsed.extras.sodiumMg?.display(0))
+        assertEquals("缺维C/少绿叶菜", parsed.extras.vitamins)
+        assertEquals("完全(牛肉)", parsed.extras.aminoAcids)
+
+        val journal = Journal(folder.root)
+        val meal = Meal(parsed.raw, parsed.note, LocalTime.of(12, 30), BigDecimal("1.20"), extras = parsed.extras)
+        journal.update(date) { it.put(meal) }
+        val restored = Journal(folder.root).load(date).meals.single()
+        assertEquals("4.5", restored.extras.fiberG?.display())
+        assertEquals("8", restored.extras.oilG?.display())
+        assertEquals("2.5", restored.extras.saltG?.display())
+        assertEquals("980", restored.extras.sodiumMg?.display(0))
+        assertEquals("缺维C/少绿叶菜", restored.extras.vitamins)
+        assertEquals("完全(牛肉)", restored.extras.aminoAcids)
+        assertTrue(restored.toEditableInput().contains("| 纤维:4.5g"))
+    }
+
+    @Test
+    fun latexFormatterFuzzyMatcherAndPromptTrailingSupplementWork() {
+        // LaTeX fraction & symbols
+        val nodes = LatexMathFormatter.parseDisplayNodes("\\text{BMI} = \\frac{\\text{体重 (kg)}}{\\text{身高 (m)}^2}")
+        assertEquals(2, nodes.size)
+        assertTrue(nodes[0] is MathNode.Plain)
+        assertTrue(nodes[1] is MathNode.Fraction)
+        val frac = nodes[1] as MathNode.Fraction
+        assertEquals("体重 (kg)", frac.numerator)
+        assertEquals("身高 (m)²", frac.denominator)
+
+        // Fuzzy matcher: exact > subsequence > synonym
+        val exact = FuzzyMatcher.score("表 5：减脂 · 晚饭前练", "晚饭前")
+        val subseq = FuzzyMatcher.score("表 5：减脂 · 晚饭前练", "减脂饭前")
+        val syn = FuzzyMatcher.score("Mifflin 基础代谢预测方程", "bmr")
+        assertTrue(exact > subseq)
+        assertTrue(subseq > 0)
+        assertTrue(syn > 0)
+        assertEquals(0, FuzzyMatcher.score("表 16：有氧热量消耗", "xyz不存在"))
+
+        // Prompt ends with ---\n user supplement zone for voice input
+        assertTrue(AiPromptDefaults.DEFAULT_PROMPT.contains("\n---\n"))
+        assertTrue(AiPromptDefaults.DEFAULT_PROMPT.endsWith("\n"))
+        assertTrue(AiPromptDefaults.DEFAULT_PROMPT.contains("纤维:"))
+
+        // Daily tips & dynamic cardio guidance
+        val tip = SongSongKnowledgeBase.dailyTipFor(date)
+        assertTrue(tip.quote.isNotBlank() && tip.refPath.startsWith("好人松松/"))
+        assertTrue(SongSongKnowledgeBase.cardioGuidanceFor(Phase.CUTTING, BigDecimal("65")).contains("2 小时"))
+        assertTrue(SongSongKnowledgeBase.cardioGuidanceFor(Phase.CUTTING, BigDecimal("88")).contains("不做有氧"))
+    }
+
+    @Test
+    fun referenceMealSlotCardsAndProfileFilterWork() {
+        val sampleMd = """
+            ## 三、力训日分餐执行（绿表）
+            #### ①早饭=练前餐
+            - **本餐配额占比**：碳水 __ g（全天15%） ｜ 蛋白质 __ g（全天20%）
+            - **用餐提示**：吃了早饭就开练
+            - **等价碳水（任选一种）**：吐司面包 __ g ／ 熟米饭 __ g
+            - **等价蛋白质（任选一种）**：熟瘦肉 __ g
+            ## 四、休息日分餐执行（蓝表）
+            #### ①早饭
+            - **本餐配额占比**：碳水 __ g（全天20%） ｜ 蛋白质 __ g（全天20%）
+        """.trimIndent()
+        val allCards = ReferenceCatalog.extractMealSlotCards(sampleMd, 0)
+        assertEquals(2, allCards.size)
+        assertEquals(BigDecimal("15"), allCards[0].carbPct)
+        assertEquals(1, ReferenceCatalog.extractMealSlotCards(sampleMd, 1).size)
+        assertEquals(1, ReferenceCatalog.extractMealSlotCards(sampleMd, 2).size)
+
+        val cutNoLift = ReferenceCatalog.recommendedSheetsFor(Phase.CUTTING, false)
+        assertTrue(cutNoLift.any { it.sheetNumber == 8 })
+        assertTrue(cutNoLift.none { it.sheetNumber == 1 })
+        assertTrue(cutNoLift.none { it.sheetNumber == 9 })
+    }
 }

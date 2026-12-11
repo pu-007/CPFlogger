@@ -105,35 +105,153 @@ fun StatsScreen(
             }
         }
 
-        // Body weight trend card (only real measurements!)
-        if (measurements.isNotEmpty()) {
-            Surface(
-                color = MaterialTheme.colorScheme.surface,
-                shape = RoundedCornerShape(20.dp),
-                border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-                modifier = Modifier.fillMaxWidth(),
+        // Body weight & BMI dual-curve card (height stays implicit via BMI; height change is reflected directly in BMI!)
+        BodyWeightAndBmiTrendCard(
+            measurements = measurements,
+            latestBody = day?.body ?: measurements.maxByOrNull { it.date }?.toBodyProfile(),
+        )
+        Spacer(Modifier.height(24.dp))
+    }
+}
+
+@Composable
+private fun BodyWeightAndBmiTrendCard(
+    measurements: List<MeasurementEntry>,
+    latestBody: BodyProfile?,
+) {
+    val ext = LocalCpfColors.current
+    val primary = MaterialTheme.colorScheme.primary
+    val sortedAsc = remember(measurements) { measurements.sortedBy { it.date } }
+    val dateFmt = remember { DateTimeFormatter.ofPattern("M/d") }
+
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(20.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
             ) {
-                Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Text("实测体重轨迹（仅展示真实上秤点）", style = MaterialTheme.typography.titleMedium)
-                    measurements.sortedByDescending { it.date }.take(8).forEach { m ->
-                        val p = m.toBodyProfile()
-                        Row(
-                            Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                        ) {
-                            Text(m.date.toString(), style = MaterialTheme.typography.bodyMedium)
-                            Text(
-                                "${m.weightKg.display()} kg · BMI ${p.bmi.display()}",
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold,
-                                color = MaterialTheme.colorScheme.primary,
-                            )
-                        }
+                Text("实测体重 & BMI 趋势", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                if (latestBody != null) {
+                    Surface(
+                        color = MaterialTheme.colorScheme.primaryContainer,
+                        shape = CircleShape,
+                    ) {
+                        Text(
+                            text = "${latestBody.heightCm.display()}cm · BMI ${latestBody.bmi.display()}",
+                            style = MaterialTheme.typography.labelMedium,
+                            fontWeight = FontWeight.Bold,
+                            color = MaterialTheme.colorScheme.onPrimaryContainer,
+                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
+                        )
                     }
                 }
             }
+
+            if (latestBody != null) {
+                Text(
+                    text = "最新实测（${latestBody.measuredOn}）：体重 ${latestBody.weightKg.display()} kg · 身高 ${latestBody.heightCm.display()} cm · BMI ${latestBody.bmi.display()}（${latestBody.bmiRangeLabel}）",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                Text(
+                    text = "💡 身高变化自动折算进 BMI 曲线（不单列冗余身高轴）。松松建议减脂至男 BMI 22–23 / 女 20–21 转增肌。",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+
+            if (sortedAsc.isEmpty()) {
+                Text(
+                    text = "还没有实测体重记录，在今日页顶部点击「身高·体重·BMI」胶囊即可 5 秒记录。",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                return@Column
+            }
+
+            // Dual-axis Canvas curve: Solid Green = Weight (kg), Dashed Blue = BMI
+            if (sortedAsc.size >= 2) {
+                val recentPoints = remember(sortedAsc) { sortedAsc.takeLast(12) }
+                val weights = remember(recentPoints) { recentPoints.map { it.weightKg.toFloat() } }
+                val bmis = remember(recentPoints) { recentPoints.map { it.toBodyProfile().bmi.toFloat() } }
+                val minW = (weights.minOrNull() ?: 60f) - 1.5f
+                val maxW = (weights.maxOrNull() ?: 70f) + 1.5f
+                val minBmi = (bmis.minOrNull() ?: 18f) - 0.8f
+                val maxBmi = (bmis.maxOrNull() ?: 26f) + 0.8f
+
+                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    LegendDot(primary, "● 实线：体重 (kg)")
+                    LegendDot(ext.protein, "--- 虚线：BMI（含身高折算）")
+                }
+
+                Canvas(
+                    modifier = Modifier
+                        .fillMaxWidth()
+                        .height(120.dp)
+                ) {
+                    val n = recentPoints.size
+                    val padX = 16.dp.toPx()
+                    val padY = 12.dp.toPx()
+                    val usableW = (size.width - padX * 2).coerceAtLeast(1f)
+                    val usableH = (size.height - padY * 2).coerceAtLeast(1f)
+                    fun xAt(i: Int) = padX + usableW * i / (n - 1).toFloat()
+                    fun yW(v: Float) = padY + usableH * (1f - ((v - minW) / (maxW - minW).coerceAtLeast(0.5f)).coerceIn(0f, 1f))
+                    fun yB(v: Float) = padY + usableH * (1f - ((v - minBmi) / (maxBmi - minBmi).coerceAtLeast(0.5f)).coerceIn(0f, 1f))
+
+                    val dash = PathEffect.dashPathEffect(floatArrayOf(10f, 7f), 0f)
+                    for (i in 0 until n - 1) {
+                        drawLine(
+                            color = ext.protein,
+                            start = Offset(xAt(i), yB(bmis[i])),
+                            end = Offset(xAt(i + 1), yB(bmis[i + 1])),
+                            strokeWidth = 2.2.dp.toPx(),
+                            pathEffect = dash,
+                        )
+                        drawLine(
+                            color = primary,
+                            start = Offset(xAt(i), yW(weights[i])),
+                            end = Offset(xAt(i + 1), yW(weights[i + 1])),
+                            strokeWidth = 2.8.dp.toPx(),
+                            cap = StrokeCap.Round,
+                        )
+                    }
+                    for (i in 0 until n) {
+                        drawCircle(ext.protein, radius = 3.5.dp.toPx(), center = Offset(xAt(i), yB(bmis[i])))
+                        drawCircle(primary, radius = 4.5.dp.toPx(), center = Offset(xAt(i), yW(weights[i])))
+                    }
+                }
+
+                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text(recentPoints.first().date.format(dateFmt), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text("共 ${sortedAsc.size} 次真实上秤记录", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                    Text(recentPoints.last().date.format(dateFmt), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+            }
+
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            sortedAsc.asReversed().take(8).forEach { m ->
+                val p = m.toBodyProfile()
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(m.date.toString(), style = MaterialTheme.typography.bodyMedium)
+                    Text(
+                        text = "${m.weightKg.display()} kg · BMI ${p.bmi.display()}（${p.bmiRangeLabel.substringBefore(' ')}）",
+                        style = MaterialTheme.typography.bodyMedium,
+                        fontWeight = FontWeight.SemiBold,
+                        color = primary,
+                    )
+                }
+            }
         }
-        Spacer(Modifier.height(24.dp))
     }
 }
 

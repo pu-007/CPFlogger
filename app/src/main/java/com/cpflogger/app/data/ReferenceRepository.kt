@@ -1,7 +1,10 @@
 package com.cpflogger.app.data
 
 import android.content.Context
+import com.cpflogger.app.domain.FuzzyMatcher
+import com.cpflogger.app.domain.Phase
 import java.math.BigDecimal
+import java.math.RoundingMode.HALF_UP
 
 data class ReferenceSheetMeta(
     val path: String,
@@ -24,11 +27,24 @@ data class ReferenceSearchHit(
     val sectionHeading: String,
     val anchor: String?,
     val snippet: String,
+    val score: Int = 0,
+)
+
+data class MealSlotPlanCard(
+    val title: String,
+    val dayTypeLabel: String, // "力训日" / "休息日" / "每日"
+    val carbPct: BigDecimal?,
+    val proteinPct: BigDecimal?,
+    val tips: List<String>,
+    val carbOptions: String,
+    val proteinOptions: String,
+    val extraNotes: List<String>,
 )
 
 object ReferenceCatalog {
     val ALL_SHEETS: List<ReferenceSheetMeta> = listOf(
         ReferenceSheetMeta("好人松松/README.md", "导读与总目录（19表全览）", "导读", 0, null, null, null),
+        ReferenceSheetMeta("好人松松/导读/视频精华与时间戳索引.md", "视频精华：4 部核心视频字幕要点与时间戳直达", "导读", null, null, null, null),
         ReferenceSheetMeta("好人松松/导读/食物避坑与定量速查.md", "食物避坑、外卖法则与固定克数速查", "导读", null, null, null, null),
         ReferenceSheetMeta("好人松松/计算依据/公式与口径对照.md", "计算依据：原表公式与整餐估算对照", "计算依据", null, null, null, null),
         ReferenceSheetMeta("好人松松/减脂/01-早饭后练-早起版.md", "表 1：减脂 · 早饭后练（早起版）", "减脂", 1, "CUTTING", "early_morning", "早起早饭后"),
@@ -58,25 +74,132 @@ object ReferenceCatalog {
         ALL_SHEETS.find { it.phaseTag == phaseTag && it.slotKey == slotKey }
             ?: ALL_SHEETS.firstOrNull { it.phaseTag == phaseTag }
 
-    fun resolveRelativeLink(currentPath: String, href: String): Pair<String, String?>? {
-        if (href.startsWith("http://") || href.startsWith("https://")) return null
-        val anchor = href.substringAfter('#', "").ifBlank { null }
-        val relFile = href.substringBefore('#')
-        if (relFile.isBlank()) return currentPath to anchor
+    /** Filter sheets matching user's current phase & lifting habit for fast discovery. */
+    fun recommendedSheetsFor(phase: Phase?, hasLifting: Boolean?): List<ReferenceSheetMeta> {
+        val phaseTag = phase?.name
+        return ALL_SHEETS.filter { meta ->
+            when {
+                meta.sheetNumber == null -> true // Guides & formulas always helpful
+                meta.sheetNumber == 16 -> true // Cardio
+                meta.sheetNumber == 17 -> phase != Phase.BULKING
+                meta.sheetNumber == 18 -> phase == Phase.BULKING
+                meta.sheetNumber == 8 -> phase != Phase.BULKING && hasLifting != true
+                meta.sheetNumber in 1..15 -> {
+                    val phaseOk = phaseTag == null || meta.phaseTag == phaseTag
+                    val liftOk = if (hasLifting == false && phase != Phase.BULKING) meta.slotKey == "no_lift"
+                    else if (hasLifting == true) meta.slotKey != "no_lift"
+                    else true
+                    phaseOk && liftOk
+                }
+                else -> false
+            }
+        }
+    }
+
+    fun resolveRelativePath(currentPath: String, relHref: String): String {
         val baseSegments = currentPath.split('/').dropLast(1).toMutableList()
-        for (seg in relFile.split('/')) {
+        for (seg in relHref.substringBefore('#').split('/')) {
             when (seg) {
                 "", "." -> Unit
                 ".." -> if (baseSegments.isNotEmpty()) baseSegments.removeAt(baseSegments.lastIndex)
                 else -> baseSegments.add(seg)
             }
         }
-        val targetPath = baseSegments.joinToString("/")
+        return baseSegments.joinToString("/")
+    }
+
+    fun resolveRelativeLink(currentPath: String, href: String): Pair<String, String?>? {
+        if (href.startsWith("http://") || href.startsWith("https://")) return null
+        val anchor = href.substringAfter('#', "").ifBlank { null }
+        val relFile = href.substringBefore('#')
+        if (relFile.isBlank()) return currentPath to anchor
+        val targetPath = resolveRelativePath(currentPath, relFile)
         return if (ALL_SHEETS.any { it.path == targetPath }) targetPath to anchor else null
     }
 
     private val CARB_PCT_REGEX = Regex("碳水\\s*__\\s*g（全天([0-9.]+)%([^）]*)）")
     private val PROT_PCT_REGEX = Regex("蛋白质\\s*__\\s*g（全天([0-9.]+)%([^）]*)）")
+    private val ANY_CARB_PCT = Regex("碳水[^（]*（全天([0-9.]+)%")
+    private val ANY_PROT_PCT = Regex("蛋白质[^（]*（全天([0-9.]+)%")
+
+    /**
+     * Extracts structured meal-slot cards from Sheets 1–15 so the UI can render rich, intuitive
+     * visual cards with live personal gram conversions instead of a wall of plain bullets.
+     */
+    fun extractMealSlotCards(markdown: String, filterMode: Int): List<MealSlotPlanCard> {
+        val cards = mutableListOf<MealSlotPlanCard>()
+        var currentSectionDayType = ""
+        var title: String? = null
+        var carbPct: BigDecimal? = null
+        var protPct: BigDecimal? = null
+        val tips = mutableListOf<String>()
+        var carbOpt = ""
+        var protOpt = ""
+        val extraNotes = mutableListOf<String>()
+
+        fun flush() {
+            val t = title ?: return
+            val include = when (filterMode) {
+                1 -> currentSectionDayType != "休息日"
+                2 -> currentSectionDayType != "力训日"
+                else -> true
+            }
+            if (include && currentSectionDayType.isNotEmpty()) {
+                cards += MealSlotPlanCard(
+                    title = t,
+                    dayTypeLabel = currentSectionDayType,
+                    carbPct = carbPct,
+                    proteinPct = protPct,
+                    tips = tips.toList(),
+                    carbOptions = carbOpt,
+                    proteinOptions = protOpt,
+                    extraNotes = extraNotes.toList(),
+                )
+            }
+            title = null
+            carbPct = null
+            protPct = null
+            tips.clear()
+            carbOpt = ""
+            protOpt = ""
+            extraNotes.clear()
+        }
+
+        for (rawLine in markdown.lines()) {
+            val line = rawLine.trim()
+            if (line.startsWith("## ")) {
+                flush()
+                currentSectionDayType = when {
+                    line.contains("力训日分餐") -> "力训日"
+                    line.contains("休息日分餐") -> "休息日"
+                    line.contains("每日分餐") || line.contains("每日饮食") -> "每日"
+                    else -> ""
+                }
+                continue
+            }
+            if (currentSectionDayType.isEmpty()) continue
+            if (line.startsWith("#### ")) {
+                flush()
+                title = line.removePrefix("#### ").trim()
+                continue
+            }
+            if (title != null && line.startsWith("- ")) {
+                val body = line.removePrefix("- ").trim()
+                when {
+                    body.startsWith("**本餐配额占比**") -> {
+                        ANY_CARB_PCT.find(body)?.groupValues?.get(1)?.toBigDecimalOrNull()?.let { carbPct = it }
+                        ANY_PROT_PCT.find(body)?.groupValues?.get(1)?.toBigDecimalOrNull()?.let { protPct = it }
+                    }
+                    body.startsWith("**用餐提示**") -> tips += body.substringAfter("**：", body.substringAfter("**:", "")).trim()
+                    body.startsWith("**等价碳水") -> carbOpt = body.substringAfter("**：", body.substringAfter("**:", "")).trim()
+                    body.startsWith("**等价蛋白质") -> protOpt = body.substringAfter("**：", body.substringAfter("**:", "")).trim()
+                    body.startsWith("**补充说明**") -> extraNotes += body.substringAfter("**：", body.substringAfter("**:", "")).trim()
+                }
+            }
+        }
+        flush()
+        return cards
+    }
 
     fun substitutePersonalQuota(
         line: String,
@@ -90,8 +213,8 @@ object ReferenceCatalog {
                 val suffix = m.groupValues[2]
                 if (pct != null) {
                     val g = (carbsQuota * pct).movePointLeft(2)
-                    val riceG = g * BigDecimal("3")
-                    "碳水 **${g.setScale(0, java.math.RoundingMode.HALF_UP)} g**（全天${m.groupValues[1]}%$suffix · 约 ${riceG.setScale(0, java.math.RoundingMode.HALF_UP)}g 熟米饭）"
+                    val riceG = (g * BigDecimal("10")).divide(BigDecimal("3"), 0, HALF_UP) // 熟米饭 30%
+                    "碳水 **${g.setScale(0, HALF_UP)} g**（全天${m.groupValues[1]}%$suffix · 约 ${riceG}g 熟米饭）"
                 } else m.value
             }
         }
@@ -101,8 +224,8 @@ object ReferenceCatalog {
                 val suffix = m.groupValues[2]
                 if (pct != null) {
                     val g = (proteinQuota * pct).movePointLeft(2)
-                    val meatG = g * BigDecimal("4")
-                    "蛋白质 **${g.setScale(0, java.math.RoundingMode.HALF_UP)} g**（全天${m.groupValues[1]}%$suffix · 约 ${meatG.setScale(0, java.math.RoundingMode.HALF_UP)}g 熟瘦肉）"
+                    val meatG = (g * BigDecimal("4")).setScale(0, HALF_UP) // 熟瘦肉 25%
+                    "蛋白质 **${g.setScale(0, HALF_UP)} g**（全天${m.groupValues[1]}%$suffix · 约 ${meatG}g 熟瘦肉）"
                 } else m.value
             }
         }
@@ -135,10 +258,10 @@ class ReferenceRepository(
         journal.saveReferenceUserCopy(meta.path, raw, note)
     }
 
+    /** Fuzzy search across all bundled reference sheets, ranked by relevance score. */
     fun searchAll(query: String): List<ReferenceSearchHit> {
         val q = query.trim()
         if (q.isEmpty()) return emptyList()
-        val keywords = q.lowercase().split(Regex("\\s+")).filter { it.isNotEmpty() }
         val hits = mutableListOf<ReferenceSearchHit>()
 
         for (meta in ReferenceCatalog.ALL_SHEETS) {
@@ -146,38 +269,50 @@ class ReferenceRepository(
             val program = SplitBoundary.splitOrNull(raw)?.programZone ?: raw
             var currentHeading = meta.title
             var currentAnchor: String? = null
-            val lines = program.lines()
+            var sheetHits = 0
 
-            // Title match
-            if (keywords.all { meta.title.lowercase().contains(it) }) {
-                hits += ReferenceSearchHit(meta, meta.title, null, "直达章节：${meta.title}")
+            val titleScore = FuzzyMatcher.score(meta.title, q)
+            if (titleScore > 0) {
+                hits += ReferenceSearchHit(meta, meta.title, null, "直达章节：${meta.title}", titleScore + 40)
+                sheetHits++
             }
 
-            for (line in lines) {
+            for (line in program.lines()) {
                 val trimmed = line.trim()
                 if (trimmed.startsWith("<!-- cpf:anchor=") && trimmed.endsWith("-->")) {
                     currentAnchor = trimmed.removePrefix("<!-- cpf:anchor=").removeSuffix("-->").trim()
                     continue
                 }
-                if (trimmed.startsWith("<!--")) continue
+                if (trimmed.startsWith("<!--") || trimmed.startsWith("![")) continue
                 if (trimmed.startsWith("#")) {
                     currentHeading = trimmed.trimStart('#').trim()
-                }
-                val lower = trimmed.lowercase()
-                if (trimmed.isNotEmpty() && keywords.all { lower.contains(it) }) {
-                    val cleanSnippet = trimmed.replace("**", "").take(110)
-                    if (hits.none { it.meta.path == meta.path && it.sectionHeading == currentHeading && it.snippet == cleanSnippet }) {
-                        hits += ReferenceSearchHit(
-                            meta = meta,
-                            sectionHeading = currentHeading,
-                            anchor = currentAnchor,
-                            snippet = cleanSnippet,
-                        )
+                    val hScore = FuzzyMatcher.score(currentHeading, q)
+                    if (hScore > 0) {
+                        hits += ReferenceSearchHit(meta, currentHeading, currentAnchor, "章节标题：$currentHeading", hScore + 25)
+                        sheetHits++
+                        if (sheetHits >= 6) break
+                        continue
                     }
-                    if (hits.count { it.meta.path == meta.path } >= 6) break
+                }
+                if (trimmed.isNotEmpty()) {
+                    val lineScore = FuzzyMatcher.score(trimmed, q)
+                    if (lineScore > 0) {
+                        val cleanSnippet = trimmed.replace("**", "").take(115)
+                        if (hits.none { it.meta.path == meta.path && it.sectionHeading == currentHeading && it.snippet == cleanSnippet }) {
+                            hits += ReferenceSearchHit(
+                                meta = meta,
+                                sectionHeading = currentHeading,
+                                anchor = currentAnchor,
+                                snippet = cleanSnippet,
+                                score = lineScore,
+                            )
+                            sheetHits++
+                        }
+                        if (sheetHits >= 6) break
+                    }
                 }
             }
         }
-        return hits.take(60)
+        return hits.sortedByDescending { it.score }.take(60)
     }
 }

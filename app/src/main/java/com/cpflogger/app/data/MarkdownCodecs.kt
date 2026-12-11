@@ -99,7 +99,9 @@ object DayMarkdown {
         appendLine()
         for (meal in day.meals) {
             val noteToken = b64Encode(meal.note)
-            appendLine("<!-- cpf:meal-v2 id=${meal.id} time=${meal.time} tz=${meal.zone.id} factor=${meal.factor.stripTrailingZeros().toPlainString()} exact=${meal.isExactWeight} raw=${meal.raw.input()} note=$noteToken -->")
+            val extrasSeg = meal.extras.toInputSegment()
+            val extrasAttr = if (extrasSeg.isNotEmpty()) " extras=${b64Encode(extrasSeg)}" else ""
+            appendLine("<!-- cpf:meal-v2 id=${meal.id} time=${meal.time} tz=${meal.zone.id} factor=${meal.factor.stripTrailingZeros().toPlainString()} exact=${meal.isExactWeight} raw=${meal.raw.input()} note=$noteToken$extrasAttr -->")
             val notePart = if (meal.note.isBlank()) {
                 if (meal.isExactWeight) "按原值 ×1.00" else "估算 ×${meal.factor.display(2)}"
             } else {
@@ -108,6 +110,9 @@ object DayMarkdown {
             appendLine("- ${meal.time} · ${meal.adjusted.kcal.display(0)} kcal · $notePart · ${day.portions(meal)}")
             appendLine("  - 原始 ${meal.raw.displaySlash()} g · ${meal.raw.kcal.display(0)} kcal · ×${meal.factor.display(2)} → ${meal.adjusted.displaySlash()} g · ${meal.adjusted.kcal.display(0)} kcal（供能比 ${meal.adjusted.ratio}）")
             day.details(meal).forEach { appendLine("  - $it") }
+            if (!meal.extras.isEmpty) {
+                appendLine("  - 微营养与油盐：${escapeInlineMd(extrasSeg)}")
+            }
         }
         appendLine()
     }
@@ -151,6 +156,7 @@ object DayMarkdown {
 
         val meals = lines.filter { it.startsWith("<!-- cpf:meal-v2 ") }.map { line ->
             val kv = parseKvComment(line, "meal-v2") ?: throw IllegalArgumentException("餐次格式错误")
+            val extrasRaw = kv["extras"]?.let(::b64Decode).orEmpty()
             Meal(
                 raw = parseMacrosSlash(requireNotNull(kv["raw"])),
                 note = b64Decode(kv["note"] ?: "_"),
@@ -159,6 +165,7 @@ object DayMarkdown {
                 isExactWeight = kv["exact"]?.toBooleanStrictOrNull() ?: false,
                 id = UUID.fromString(requireNotNull(kv["id"])),
                 zone = ZoneId.of(kv["tz"] ?: ZoneId.systemDefault().id),
+                extras = parseMealExtras(extrasRaw),
             )
         }
         require(meals.distinctBy { it.id }.size == meals.size) { "存在重复餐次 ID" }
@@ -354,6 +361,7 @@ object ProfileMarkdown {
                 " time=${prefs.reminderTime}" +
                 " group=${prefs.historyGroupMode.name}" +
                 " applyQuota=${prefs.applyQuotaInReference}" +
+                " onboardDone=${prefs.onboardingDismissed}" +
                 " lastRef=${b64Encode(prefs.lastReferencePath)} -->"
         )
         appendLine("# 应用偏好设置")
@@ -376,6 +384,7 @@ object ProfileMarkdown {
             historyGroupMode = kv["group"]?.let(HistoryGroupMode::valueOf) ?: HistoryGroupMode.MONTH,
             lastReferencePath = kv["lastRef"]?.let(::b64Decode)?.ifBlank { "好人松松/README.md" } ?: "好人松松/README.md",
             applyQuotaInReference = kv["applyQuota"]?.toBooleanStrictOrNull() ?: true,
+            onboardingDismissed = kv["onboardDone"]?.toBooleanStrictOrNull() ?: false,
         )
         return prefs to split.userNoteZone
     }

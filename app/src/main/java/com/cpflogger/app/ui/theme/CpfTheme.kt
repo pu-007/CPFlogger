@@ -13,9 +13,22 @@ import androidx.compose.ui.unit.sp
 
 @Immutable
 data class CpfExtendedColors(
+    // Morandi 3-family macro palette (each has 3 luminance tiers: deep=grams, mid=eaten%, light=quota%)
     val carbs: Color,
+    val carbsDeep: Color,
+    val carbsMid: Color,
+    val carbsLight: Color,
+
     val protein: Color,
+    val proteinDeep: Color,
+    val proteinMid: Color,
+    val proteinLight: Color,
+
     val fat: Color,
+    val fatDeep: Color,
+    val fatMid: Color,
+    val fatLight: Color,
+
     val overTarget: Color,
     val gentleError: Color,
     val quickSetupRed: Color,
@@ -28,9 +41,23 @@ data class CpfExtendedColors(
 )
 
 val LightCpfColors = CpfExtendedColors(
-    carbs = Color(0xFF2E9E6B),
-    protein = Color(0xFF2B8CBE),
-    fat = Color(0xFFE09F3E),
+    // 莫兰迪鼠尾草绿系 (Carbs) — 3 distinct luminance tiers with ≥4.5:1 text contrast
+    carbs = Color(0xFF4F8A6E),
+    carbsDeep = Color(0xFF285943),
+    carbsMid = Color(0xFF3A7359),
+    carbsLight = Color(0xFFDDEEE4),
+
+    // 莫兰迪雾霾青蓝系 (Protein) — 3 distinct luminance tiers with ≥4.5:1 text contrast
+    protein = Color(0xFF557FA1),
+    proteinDeep = Color(0xFF2B5272),
+    proteinMid = Color(0xFF3E6C8F),
+    proteinLight = Color(0xFFDEEBF4),
+
+    // 莫兰迪暖杏驼黄系 (Fat) — 3 distinct luminance tiers with ≥4.5:1 text contrast
+    fat = Color(0xFFC89155),
+    fatDeep = Color(0xFF7B4E1D),
+    fatMid = Color(0xFF9C662B),
+    fatLight = Color(0xFFF6E9D8),
     overTarget = Color(0xFFD97724),
     gentleError = Color(0xFFC84B4B),
     quickSetupRed = Color(0xFFD94A4A),
@@ -43,9 +70,23 @@ val LightCpfColors = CpfExtendedColors(
 )
 
 val DarkCpfColors = CpfExtendedColors(
-    carbs = Color(0xFF68D8A3),
-    protein = Color(0xFF72C3EE),
-    fat = Color(0xFFF2BE6D),
+    // Dark Morandi Sage (Carbs)
+    carbs = Color(0xFF7EC29E),
+    carbsDeep = Color(0xFFBCE6CE),
+    carbsMid = Color(0xFF2D5E46),
+    carbsLight = Color(0xFF1D362A),
+
+    // Dark Morandi Slate Blue (Protein)
+    protein = Color(0xFF83B3D6),
+    proteinDeep = Color(0xFFC3DFEF),
+    proteinMid = Color(0xFF2B4F6B),
+    proteinLight = Color(0xFF1C3040),
+
+    // Dark Morandi Warm Sand (Fat)
+    fat = Color(0xFFDFB07A),
+    fatDeep = Color(0xFFF5D8B3),
+    fatMid = Color(0xFF6B4A24),
+    fatLight = Color(0xFF382817),
     overTarget = Color(0xFFF4A259),
     gentleError = Color(0xFFF08A8A),
     quickSetupRed = Color(0xFFE05C5C),

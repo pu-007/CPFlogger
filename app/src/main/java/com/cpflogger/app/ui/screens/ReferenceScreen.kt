@@ -43,8 +43,12 @@ fun ReferenceScreen(
 ) {
     val uriHandler = LocalUriHandler.current
     var showCatalogPicker by rememberSaveable { mutableStateOf(false) }
-    var trainingRestFilter by rememberSaveable { mutableIntStateOf(0) } // 0: 全部, 1: 🟢 力训日饮食, 2: 🔵 休息日饮食
+    var filterCatalogByMyPlan by rememberSaveable { mutableStateOf(true) }
+    var trainingRestFilter by rememberSaveable { mutableIntStateOf(0) } // 0: 全部, 1: 力训日, 2: 休息日
+    var cardViewMode by rememberSaveable { mutableStateOf(true) } // Default rich visual cards for Sheets 1-15
     var cardioCalcDialog by remember { mutableStateOf<Pair<String, BigDecimal>?>(null) }
+
+    val targetForQuota = currentDayTarget ?: activePlan?.let { it.targetFor(it.activeDayType()) }
 
     val closestWeightColHeader = remember(latestWeightKg, doc?.meta?.sheetNumber) {
         if (doc?.meta?.sheetNumber == 16 && latestWeightKg != null) {
@@ -54,10 +58,15 @@ fun ReferenceScreen(
         } else null
     }
 
-    val processedMarkdown = remember(doc, applyQuota, currentDayTarget, activePlan, trainingRestFilter) {
+    val mealSlotCards = remember(doc, trainingRestFilter) {
+        if (doc != null && doc.meta.sheetNumber in 1..15) {
+            ReferenceCatalog.extractMealSlotCards(doc.programMarkdown, trainingRestFilter)
+        } else emptyList()
+    }
+
+    val processedMarkdown = remember(doc, applyQuota, targetForQuota, trainingRestFilter) {
         if (doc == null) ""
         else {
-            val targetForQuota = currentDayTarget ?: activePlan?.let { it.targetFor(it.activeDayType()) }
             val filtered = filterPlanDayTypeSection(doc.programMarkdown, trainingRestFilter)
             if (applyQuota && targetForQuota != null && doc.meta.sheetNumber in 1..15) {
                 filtered.lines().joinToString("\n") { line ->
@@ -74,7 +83,7 @@ fun ReferenceScreen(
     val blocks = remember(processedMarkdown) { parseMarkdownBlocks(processedMarkdown) }
     val listState = rememberLazyListState()
 
-    LaunchedEffect(doc?.meta?.path, anchor, blocks.size) {
+    LaunchedEffect(doc?.meta?.path, anchor, blocks.size, cardViewMode, mealSlotCards.size, closestWeightColHeader) {
         if (anchor != null && blocks.isNotEmpty()) {
             val targetIdx = blocks.indexOfFirst { b ->
                 val bAnchor = when (b) {
@@ -83,6 +92,8 @@ fun ReferenceScreen(
                     is MdBlock.Quote -> b.anchor
                     is MdBlock.BulletList -> b.anchor
                     is MdBlock.CodeBlock -> b.anchor
+                    is MdBlock.MathBlock -> b.anchor
+                    is MdBlock.ImageBlock -> b.anchor
                     is MdBlock.Table -> b.anchor
                     MdBlock.Divider -> null
                 }
@@ -90,15 +101,28 @@ fun ReferenceScreen(
                     (b is MdBlock.Heading && b.text.lowercase().contains(anchor.lowercase()))
             }
             if (targetIdx >= 0) {
-                listState.animateScrollToItem(targetIdx)
+                val headerItems = 1 +
+                    (if (doc?.meta?.sheetNumber in 1..15 && cardViewMode && mealSlotCards.isNotEmpty()) 1 else 0) +
+                    (if (doc?.meta?.sheetNumber == 16 && closestWeightColHeader != null) 1 else 0)
+                listState.animateScrollToItem(targetIdx + headerItems)
             }
         } else if (doc != null) {
             listState.scrollToItem(0)
         }
     }
 
+    fun openExternalOrRelative(href: String) {
+        val currentPath = doc?.meta?.path ?: "好人松松/README.md"
+        val resolved = ReferenceCatalog.resolveRelativeLink(currentPath, href)
+        if (resolved != null) {
+            onOpenSheet(resolved.first, resolved.second)
+        } else if (href.startsWith("http")) {
+            runCatching { uriHandler.openUri(href) }
+        }
+    }
+
     Column(Modifier.fillMaxSize()) {
-        // Top Search & Quick Catalog Bar
+        // Top Fuzzy Search & Quick Catalog Bar
         Surface(
             color = MaterialTheme.colorScheme.surface,
             tonalElevation = 1.dp,
@@ -116,7 +140,7 @@ fun ReferenceScreen(
                     OutlinedTextField(
                         value = searchQuery,
                         onValueChange = onSearchQueryChange,
-                        placeholder = { Text("全文搜松松19表：如 外卖、水饺、平台期、跑步、BMR…") },
+                        placeholder = { Text("模糊搜 22 篇指南：如 减脂饭前、番茄炒蛋、有氧心率、BMR…") },
                         singleLine = true,
                         trailingIcon = {
                             if (searchQuery.isNotEmpty()) {
@@ -130,11 +154,11 @@ fun ReferenceScreen(
                         onClick = { showCatalogPicker = !showCatalogPicker },
                         shape = CircleShape,
                     ) {
-                        Text(if (showCatalogPicker) "收起目录" else "目录 ▾")
+                        Text(if (showCatalogPicker) "收起目录" else "筛选目录 ▾")
                     }
                 }
 
-                // Category quick pills
+                // Category quick pills (including Video Timestamps & Personalized Filter!)
                 Row(
                     Modifier
                         .fillMaxWidth()
@@ -146,21 +170,28 @@ fun ReferenceScreen(
                         label = { Text("📖 总目录") },
                     )
                     AssistChip(
+                        onClick = { onOpenSheet("好人松松/导读/视频精华与时间戳索引.md", null); showCatalogPicker = false },
+                        label = { Text("🎬 视频时间戳索引") },
+                    )
+                    AssistChip(
                         onClick = {
                             val pTag = if (activePlan?.phase == Phase.BULKING) "BULKING" else "CUTTING"
                             val slot = if (activePlan?.hasLifting == false && pTag == "CUTTING") "no_lift" else "before_dinner"
                             ReferenceCatalog.findPlanSheet(pTag, slot)?.let { onOpenSheet(it.path, null) }
                             showCatalogPicker = false
                         },
-                        label = { Text("🎯 推荐饮食表") },
+                        label = {
+                            val pLbl = activePlan?.phase?.label ?: "减脂"
+                            Text("🎯 我的${pLbl}表")
+                        },
                     )
                     AssistChip(
                         onClick = { onOpenSheet("好人松松/导读/食物避坑与定量速查.md", null); showCatalogPicker = false },
-                        label = { Text("🍱 外卖与定量速查") },
+                        label = { Text("🍱 定量与避坑") },
                     )
                     AssistChip(
                         onClick = { onOpenSheet("好人松松/有氧/16-有氧热量消耗.md", null); showCatalogPicker = false },
-                        label = { Text("🏃 表16 有氧速查") },
+                        label = { Text("🏃 表16 有氧") },
                     )
                     AssistChip(
                         onClick = { onOpenSheet("好人松松/问答/17-减脂问答汇总.md", null); showCatalogPicker = false },
@@ -172,26 +203,28 @@ fun ReferenceScreen(
                     )
                     AssistChip(
                         onClick = { onOpenSheet("好人松松/计算依据/公式与口径对照.md", null); showCatalogPicker = false },
-                        label = { Text("📐 公式依据") },
+                        label = { Text("📐 LaTeX公式") },
                     )
                 }
 
-                // 3D Quick Switch Bar when viewing Sheets 1–15!
+                // 3D Quick Switch Bar when viewing Sheets 1–15
                 if (doc?.meta?.sheetNumber in 1..15 && searchQuery.isBlank() && !showCatalogPicker) {
                     SheetQuickSwitchBar(
                         currentMeta = doc!!.meta,
                         trainingRestFilter = trainingRestFilter,
                         applyQuota = applyQuota,
-                        hasQuota = (currentDayTarget ?: activePlan?.let { it.targetFor(it.activeDayType()) }) != null,
+                        cardViewMode = cardViewMode,
+                        hasQuota = targetForQuota != null,
                         onSwitchSheet = { onOpenSheet(it.path, null) },
                         onChangeDayFilter = { trainingRestFilter = it },
                         onToggleApplyQuota = onToggleApplyQuota,
+                        onToggleCardView = { cardViewMode = !cardViewMode },
                     )
                 }
             }
         }
 
-        // Full-text search results view
+        // Fuzzy Search results view
         if (searchQuery.isNotBlank()) {
             LazyColumn(
                 Modifier.fillMaxSize(),
@@ -200,7 +233,7 @@ fun ReferenceScreen(
             ) {
                 item {
                     Text(
-                        text = "共在 19 张工作表中找到 ${searchHits.size} 条与「$searchQuery」相关的内容：",
+                        text = "模糊检索命中 ${searchHits.size} 条（支持跳字匹配与同义词如 BMR/基础代谢、油/脂肪）：",
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -240,14 +273,53 @@ fun ReferenceScreen(
             return
         }
 
-        // Expandable 21-file catalog drawer view
+        // Expandable Catalog Drawer with "Filter by My Settings" smart switch!
         if (showCatalogPicker) {
+            val filteredCatalog = remember(filterCatalogByMyPlan, activePlan) {
+                if (filterCatalogByMyPlan && activePlan != null) {
+                    ReferenceCatalog.recommendedSheetsFor(activePlan.phase, activePlan.hasLifting)
+                } else {
+                    ReferenceCatalog.ALL_SHEETS
+                }
+            }
             LazyColumn(
                 Modifier.fillMaxSize(),
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                ReferenceCatalog.ALL_SHEETS.groupBy { it.category }.forEach { (cat, sheets) ->
+                if (activePlan != null) {
+                    item {
+                        Surface(
+                            color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.5f),
+                            shape = RoundedCornerShape(14.dp),
+                            modifier = Modifier.fillMaxWidth(),
+                        ) {
+                            Row(
+                                Modifier.padding(12.dp),
+                                horizontalArrangement = Arrangement.SpaceBetween,
+                                verticalAlignment = Alignment.CenterVertically,
+                            ) {
+                                Column(Modifier.weight(1f)) {
+                                    Text(
+                                        text = "按我的设置智能筛选表格",
+                                        style = MaterialTheme.typography.labelLarge,
+                                        fontWeight = FontWeight.Bold,
+                                    )
+                                    Text(
+                                        text = "当前：${activePlan.phase.label} · ${if (activePlan.hasLifting) "有规律力训" else "无力训"} · ${activePlan.weightKg.display()}kg",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                                    )
+                                }
+                                Switch(
+                                    checked = filterCatalogByMyPlan,
+                                    onCheckedChange = { filterCatalogByMyPlan = it },
+                                )
+                            }
+                        }
+                    }
+                }
+                filteredCatalog.groupBy { it.category }.forEach { (cat, sheets) ->
                     item {
                         Text(
                             text = cat,
@@ -293,6 +365,29 @@ fun ReferenceScreen(
                 contentPadding = PaddingValues(16.dp),
                 verticalArrangement = Arrangement.spacedBy(12.dp),
             ) {
+                // Embedded Interactive Mini-Apps at the top of Reference Screen
+                item(key = "embedded_mini_apps") {
+                    ReferenceEmbeddedMiniApps(
+                        latestWeightKg = latestWeightKg,
+                        currentTarget = targetForQuota,
+                        onApplyWeeklyCardio = onApplyWeeklyCardio,
+                        onOpenVideo = { url -> runCatching { uriHandler.openUri(url) } },
+                    )
+                }
+
+                // Rich Meal-Slot Visual Cards Deck for Sheets 1–15 when cardViewMode is enabled
+                if (doc.meta.sheetNumber in 1..15 && cardViewMode && mealSlotCards.isNotEmpty()) {
+                    item(key = "meal_slot_cards_deck") {
+                        MealSlotCardsDeck(
+                            cards = mealSlotCards,
+                            carbsQuota = targetForQuota?.quotas?.carbs,
+                            proteinQuota = targetForQuota?.quotas?.protein,
+                            applyQuota = applyQuota,
+                            onLinkClick = ::openExternalOrRelative,
+                        )
+                    }
+                }
+
                 if (doc.meta.sheetNumber == 16 && closestWeightColHeader != null) {
                     item {
                         Surface(
@@ -312,6 +407,7 @@ fun ReferenceScreen(
                 itemsIndexed(blocks) { _, block ->
                     MarkdownBlockView(
                         block = block,
+                        currentDocPath = doc.meta.path,
                         highlightedWeightColHeader = closestWeightColHeader,
                         onTableRowClick = if (doc.meta.sheetNumber == 16) { headers, row ->
                             val colIdx = if (closestWeightColHeader != null) {
@@ -323,14 +419,7 @@ fun ReferenceScreen(
                                 cardioCalcDialog = rowTitle to kcalPerHour
                             }
                         } else null,
-                        onLinkClick = { href ->
-                            val resolved = ReferenceCatalog.resolveRelativeLink(doc.meta.path, href)
-                            if (resolved != null) {
-                                onOpenSheet(resolved.first, resolved.second)
-                            } else if (href.startsWith("http")) {
-                                runCatching { uriHandler.openUri(href) }
-                            }
-                        },
+                        onLinkClick = ::openExternalOrRelative,
                     )
                 }
 
@@ -401,48 +490,49 @@ private fun SheetQuickSwitchBar(
     currentMeta: ReferenceSheetMeta,
     trainingRestFilter: Int,
     applyQuota: Boolean,
+    cardViewMode: Boolean,
     hasQuota: Boolean,
     onSwitchSheet: (ReferenceSheetMeta) -> Unit,
     onChangeDayFilter: (Int) -> Unit,
     onToggleApplyQuota: (Boolean) -> Unit,
+    onToggleCardView: () -> Unit,
 ) {
     val curPhase = currentMeta.phaseTag ?: "CUTTING"
     val curSlot = currentMeta.slotKey ?: "early_morning"
 
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        // Layer 1 + Quota substitution switch
         FlowRow(
             Modifier.fillMaxWidth(),
-            horizontalArrangement = Arrangement.SpaceBetween,
-            verticalArrangement = Arrangement.Center,
+            horizontalArrangement = Arrangement.spacedBy(6.dp),
+            verticalArrangement = Arrangement.spacedBy(4.dp),
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                FilterChip(
-                    selected = curPhase == "CUTTING",
-                    onClick = {
-                        ReferenceCatalog.findPlanSheet("CUTTING", curSlot)?.let(onSwitchSheet)
-                    },
-                    label = { Text("减脂方案") },
-                )
-                FilterChip(
-                    selected = curPhase == "BULKING",
-                    onClick = {
-                        val nextSlot = if (curSlot == "no_lift") "early_morning" else curSlot
-                        ReferenceCatalog.findPlanSheet("BULKING", nextSlot)?.let(onSwitchSheet)
-                    },
-                    label = { Text("增肌方案") },
-                )
-            }
+            FilterChip(
+                selected = curPhase == "CUTTING",
+                onClick = { ReferenceCatalog.findPlanSheet("CUTTING", curSlot)?.let(onSwitchSheet) },
+                label = { Text("减脂方案") },
+            )
+            FilterChip(
+                selected = curPhase == "BULKING",
+                onClick = {
+                    val nextSlot = if (curSlot == "no_lift") "early_morning" else curSlot
+                    ReferenceCatalog.findPlanSheet("BULKING", nextSlot)?.let(onSwitchSheet)
+                },
+                label = { Text("增肌方案") },
+            )
+            FilterChip(
+                selected = cardViewMode,
+                onClick = onToggleCardView,
+                label = { Text(if (cardViewMode) "🗂 分餐卡片" else "📄 仅原文") },
+            )
             if (hasQuota) {
                 FilterChip(
                     selected = applyQuota,
                     onClick = { onToggleApplyQuota(!applyQuota) },
-                    label = { Text(if (applyQuota) "✓ 已代入我的配额算克数" else "代入我的配额算克数") },
+                    label = { Text(if (applyQuota) "✓ 代入我的克数" else "代入我的克数") },
                 )
             }
         }
 
-        // Layer 2: Horizontal Training Time Slot Capsules
         val siblingSheets = remember(curPhase) {
             ReferenceCatalog.ALL_SHEETS.filter { it.phaseTag == curPhase }
         }
@@ -461,23 +551,22 @@ private fun SheetQuickSwitchBar(
             }
         }
 
-        // Layer 3: Training Day (Green) vs Rest Day (Blue)
         if (currentMeta.slotKey != "no_lift") {
             Row(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 FilterChip(
                     selected = trainingRestFilter == 0,
                     onClick = { onChangeDayFilter(0) },
-                    label = { Text("全篇浏览") },
+                    label = { Text("全篇") },
                 )
                 FilterChip(
                     selected = trainingRestFilter == 1,
                     onClick = { onChangeDayFilter(1) },
-                    label = { Text("🟢 只看力训日饮食") },
+                    label = { Text("🟢 力训日") },
                 )
                 FilterChip(
                     selected = trainingRestFilter == 2,
                     onClick = { onChangeDayFilter(2) },
-                    label = { Text("🔵 只看休息日饮食") },
+                    label = { Text("🔵 休息日") },
                 )
             }
         }

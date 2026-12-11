@@ -1,6 +1,8 @@
 package com.cpflogger.app.ui.components
 
+import android.graphics.BitmapFactory
 import androidx.compose.foundation.BorderStroke
+import androidx.compose.foundation.Image
 import androidx.compose.foundation.background
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
@@ -11,19 +13,28 @@ import androidx.compose.material3.HorizontalDivider
 import androidx.compose.material3.MaterialTheme
 import androidx.compose.material3.Surface
 import androidx.compose.material3.Text
-import androidx.compose.runtime.Composable
-import androidx.compose.runtime.remember
+import androidx.compose.runtime.*
+import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.ImageBitmap
+import androidx.compose.ui.graphics.asImageBitmap
+import androidx.compose.ui.layout.ContentScale
+import androidx.compose.ui.platform.LocalContext
 import androidx.compose.ui.text.AnnotatedString
 import androidx.compose.ui.text.SpanStyle
 import androidx.compose.ui.text.buildAnnotatedString
 import androidx.compose.ui.text.font.FontFamily
+import androidx.compose.ui.text.font.FontStyle
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextDecoration
 import androidx.compose.ui.text.withStyle
 import androidx.compose.ui.unit.dp
 import androidx.compose.ui.unit.sp
+import com.cpflogger.app.data.ReferenceCatalog
+import com.cpflogger.app.domain.LatexMathFormatter
+import com.cpflogger.app.domain.MathNode
 
 sealed interface MdBlock {
     data class Heading(val level: Int, val text: String, val anchor: String?) : MdBlock
@@ -31,9 +42,13 @@ sealed interface MdBlock {
     data class Quote(val lines: List<String>, val anchor: String?) : MdBlock
     data class BulletList(val items: List<String>, val anchor: String?) : MdBlock
     data class CodeBlock(val language: String, val code: String, val anchor: String?) : MdBlock
+    data class MathBlock(val latex: String, val anchor: String?) : MdBlock
+    data class ImageBlock(val alt: String, val relPath: String, val anchor: String?) : MdBlock
     data class Table(val headers: List<String>, val rows: List<List<String>>, val anchor: String?) : MdBlock
     data object Divider : MdBlock
 }
+
+private val IMAGE_LINE_REGEX = Regex("^!\\[([^\\]]*)\\]\\(([^)]+)\\)$")
 
 fun parseMarkdownBlocks(raw: String): List<MdBlock> {
     val lines = raw.lines()
@@ -58,6 +73,51 @@ fun parseMarkdownBlocks(raw: String): List<MdBlock> {
         }
         if (trimmed == "---" || trimmed == "***") {
             blocks += MdBlock.Divider
+            i++
+            continue
+        }
+        // Display LaTeX math block: $$ ... $$ (single-line or multi-line)
+        if (trimmed.startsWith("$$")) {
+            if (trimmed.length > 4 && trimmed.endsWith("$$")) {
+                val latex = trimmed.removePrefix("$$").removeSuffix("$$").trim()
+                blocks += MdBlock.MathBlock(latex, pendingAnchor)
+                pendingAnchor = null
+                i++
+                continue
+            } else {
+                val buf = mutableListOf<String>()
+                val firstRest = trimmed.removePrefix("$$").trim()
+                if (firstRest.isNotEmpty()) buf += firstRest
+                i++
+                while (i < lines.size) {
+                    val curTrim = lines[i].trim()
+                    if (curTrim == "$$") {
+                        i++
+                        break
+                    } else if (curTrim.endsWith("$$")) {
+                        val lastRest = curTrim.removeSuffix("$$").trim()
+                        if (lastRest.isNotEmpty()) buf += lastRest
+                        i++
+                        break
+                    } else {
+                        buf += curTrim
+                        i++
+                    }
+                }
+                blocks += MdBlock.MathBlock(buf.joinToString(" "), pendingAnchor)
+                pendingAnchor = null
+                continue
+            }
+        }
+        // Standalone Image line: ![alt](path)
+        val imgMatch = IMAGE_LINE_REGEX.matchEntire(trimmed)
+        if (imgMatch != null) {
+            blocks += MdBlock.ImageBlock(
+                alt = imgMatch.groupValues[1],
+                relPath = imgMatch.groupValues[2],
+                anchor = pendingAnchor,
+            )
+            pendingAnchor = null
             i++
             continue
         }
@@ -99,11 +159,23 @@ fun parseMarkdownBlocks(raw: String): List<MdBlock> {
         if (trimmed.startsWith(">")) {
             val qLines = mutableListOf<String>()
             while (i < lines.size && lines[i].trim().startsWith(">")) {
-                qLines += lines[i].trim().removePrefix(">").trim()
+                val qLine = lines[i].trim().removePrefix(">").trim()
+                if (qLine.startsWith("$$") && qLine.endsWith("$$") && qLine.length > 4) {
+                    if (qLines.isNotEmpty()) {
+                        blocks += MdBlock.Quote(qLines.toList(), pendingAnchor)
+                        pendingAnchor = null
+                        qLines.clear()
+                    }
+                    blocks += MdBlock.MathBlock(qLine.removePrefix("$$").removeSuffix("$$").trim(), null)
+                } else if (qLine.isNotEmpty()) {
+                    qLines += qLine
+                }
                 i++
             }
-            blocks += MdBlock.Quote(qLines, pendingAnchor)
-            pendingAnchor = null
+            if (qLines.isNotEmpty()) {
+                blocks += MdBlock.Quote(qLines, pendingAnchor)
+                pendingAnchor = null
+            }
             continue
         }
         if (trimmed.startsWith("- ") || trimmed.startsWith("* ") || Regex("^\\d+\\.\\s+").containsMatchIn(trimmed)) {
@@ -132,6 +204,7 @@ fun parseMarkdownBlocks(raw: String): List<MdBlock> {
         while (i < lines.size) {
             val cur = lines[i].trim()
             if (cur.isEmpty() || cur.startsWith("#") || cur.startsWith("```") ||
+                cur.startsWith("$$") || IMAGE_LINE_REGEX.matches(cur) ||
                 cur.startsWith(">") || cur.startsWith("- ") || cur.startsWith("* ") ||
                 cur.startsWith("|") || cur == "---" || cur.startsWith("<!--")
             ) {
@@ -150,7 +223,7 @@ fun parseMarkdownBlocks(raw: String): List<MdBlock> {
     return blocks
 }
 
-private val INLINE_TOKEN_REGEX = Regex("(\\*\\*[^*]+\\*\\*|`[^`]+`|\\[[^\\]]+\\]\\([^)]+\\))")
+private val INLINE_TOKEN_REGEX = Regex("(\\*\\*[^*]+\\*\\*|`[^`]+`|\\[[^\\]]+\\]\\([^)]+\\)|\\$[^$\n]+\\$)")
 
 fun buildRichInline(
     text: String,
@@ -158,10 +231,11 @@ fun buildRichInline(
     codeBgColor: Color,
     highlightKeyword: String = "",
 ): AnnotatedString = buildAnnotatedString {
+    val cleanText = text.replace("<br>", "\n").replace("<br/>", "\n").replace("<br />", "\n")
     var cursor = 0
-    for (m in INLINE_TOKEN_REGEX.findAll(text)) {
+    for (m in INLINE_TOKEN_REGEX.findAll(cleanText)) {
         if (m.range.first > cursor) {
-            appendHighlightedPlain(text.substring(cursor, m.range.first), highlightKeyword, primaryColor)
+            appendHighlightedPlain(cleanText.substring(cursor, m.range.first), highlightKeyword, primaryColor)
         }
         val token = m.value
         when {
@@ -183,20 +257,36 @@ fun buildRichInline(
                     append(" ")
                 }
             }
+            token.startsWith("$") && token.endsWith("$") -> {
+                val rendered = LatexMathFormatter.toInlineUnicode(token.substring(1, token.length - 1))
+                withStyle(
+                    SpanStyle(
+                        fontFamily = FontFamily.Serif,
+                        fontStyle = FontStyle.Italic,
+                        fontWeight = FontWeight.Medium,
+                        color = primaryColor,
+                        background = codeBgColor.copy(alpha = 0.55f),
+                    )
+                ) {
+                    append(" $rendered ")
+                }
+            }
             token.startsWith("[") -> {
                 val closeBracket = token.indexOf("](")
                 if (closeBracket > 0) {
                     val label = token.substring(1, closeBracket)
                     val url = token.substring(closeBracket + 2, token.length - 1)
+                    val isVideo = url.contains("bilibili.com")
                     pushStringAnnotation(tag = "URL", annotation = url)
                     withStyle(
                         SpanStyle(
                             color = primaryColor,
-                            fontWeight = FontWeight.Medium,
+                            fontWeight = if (isVideo) FontWeight.SemiBold else FontWeight.Medium,
+                            background = if (isVideo) primaryColor.copy(alpha = 0.10f) else Color.Unspecified,
                             textDecoration = TextDecoration.Underline,
                         )
                     ) {
-                        append(label)
+                        append(if (isVideo) " $label " else label)
                     }
                     pop()
                 } else {
@@ -206,8 +296,8 @@ fun buildRichInline(
         }
         cursor = m.range.last + 1
     }
-    if (cursor < text.length) {
-        appendHighlightedPlain(text.substring(cursor), highlightKeyword, primaryColor)
+    if (cursor < cleanText.length) {
+        appendHighlightedPlain(cleanText.substring(cursor), highlightKeyword, primaryColor)
     }
 }
 
@@ -268,8 +358,120 @@ fun RichMarkdownText(
 }
 
 @Composable
+fun LatexFormulaCard(latex: String) {
+    val nodes = remember(latex) { LatexMathFormatter.parseDisplayNodes(latex) }
+    val primary = MaterialTheme.colorScheme.primary
+    val onSurface = MaterialTheme.colorScheme.onSurface
+    Surface(
+        color = MaterialTheme.colorScheme.surfaceContainerLow,
+        shape = RoundedCornerShape(14.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Row(
+            modifier = Modifier
+                .horizontalScroll(rememberScrollState())
+                .padding(horizontal = 16.dp, vertical = 12.dp),
+            verticalAlignment = Alignment.CenterVertically,
+            horizontalArrangement = Arrangement.spacedBy(8.dp),
+        ) {
+            nodes.forEach { node ->
+                when (node) {
+                    is MathNode.Plain -> {
+                        Text(
+                            text = node.text,
+                            style = MaterialTheme.typography.titleMedium.copy(
+                                fontFamily = FontFamily.Serif,
+                                fontSize = 15.sp,
+                                fontWeight = FontWeight.SemiBold,
+                            ),
+                            color = onSurface,
+                        )
+                    }
+                    is MathNode.Fraction -> {
+                        Column(
+                            horizontalAlignment = Alignment.CenterHorizontally,
+                            verticalArrangement = Arrangement.spacedBy(2.dp),
+                            modifier = Modifier.width(IntrinsicSize.Max),
+                        ) {
+                            Text(
+                                text = node.numerator,
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontFamily = FontFamily.Serif,
+                                    fontWeight = FontWeight.SemiBold,
+                                ),
+                                color = primary,
+                                modifier = Modifier.padding(horizontal = 6.dp),
+                            )
+                            HorizontalDivider(
+                                thickness = 1.4.dp,
+                                color = onSurface.copy(alpha = 0.75f),
+                                modifier = Modifier.fillMaxWidth(),
+                            )
+                            Text(
+                                text = node.denominator,
+                                style = MaterialTheme.typography.bodyMedium.copy(
+                                    fontFamily = FontFamily.Serif,
+                                    fontWeight = FontWeight.Medium,
+                                ),
+                                color = onSurface,
+                                modifier = Modifier.padding(horizontal = 6.dp),
+                            )
+                        }
+                    }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+fun AssetReferenceImageCard(
+    alt: String,
+    assetPath: String,
+) {
+    val context = LocalContext.current
+    val bitmap: ImageBitmap? = remember(assetPath) {
+        runCatching {
+            context.assets.open(assetPath).use { stream ->
+                BitmapFactory.decodeStream(stream)?.asImageBitmap()
+            }
+        }.getOrNull()
+    }
+    if (bitmap == null) return
+    Surface(
+        color = MaterialTheme.colorScheme.surface,
+        shape = RoundedCornerShape(16.dp),
+        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
+        modifier = Modifier.fillMaxWidth(),
+    ) {
+        Column(
+            Modifier.padding(10.dp),
+            verticalArrangement = Arrangement.spacedBy(6.dp),
+        ) {
+            Image(
+                bitmap = bitmap,
+                contentDescription = alt,
+                contentScale = ContentScale.FillWidth,
+                modifier = Modifier
+                    .fillMaxWidth()
+                    .clip(RoundedCornerShape(10.dp)),
+            )
+            if (alt.isNotBlank()) {
+                Text(
+                    text = "📌 图示：$alt",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+            }
+        }
+    }
+}
+
+@Composable
 fun MarkdownBlockView(
     block: MdBlock,
+    currentDocPath: String = "好人松松/README.md",
     highlightKeyword: String = "",
     highlightedWeightColHeader: String? = null,
     onTableRowClick: ((List<String>, List<String>) -> Unit)? = null,
@@ -296,6 +498,15 @@ fun MarkdownBlockView(
                 highlightKeyword = highlightKeyword,
                 onLinkClick = onLinkClick,
             )
+        }
+        is MdBlock.MathBlock -> {
+            LatexFormulaCard(latex = block.latex)
+        }
+        is MdBlock.ImageBlock -> {
+            val resolvedAsset = remember(currentDocPath, block.relPath) {
+                ReferenceCatalog.resolveRelativePath(currentDocPath, block.relPath)
+            }
+            AssetReferenceImageCard(alt = block.alt, assetPath = resolvedAsset)
         }
         is MdBlock.Quote -> {
             Surface(
@@ -388,7 +599,6 @@ private fun ScrollableMarkdownTable(
     onRowClick: ((List<String>, List<String>) -> Unit)?,
     onLinkClick: ((String) -> Unit)?,
 ) {
-    // Reorder weight column right next to label columns if highlightedColHeader matches (Sheet 16 narrow-screen sticky weight column!)
     val reorderedIndices = remember(headers, highlightedColHeader) {
         val targetIdx = if (highlightedColHeader != null) headers.indexOf(highlightedColHeader) else -1
         if (targetIdx > 2 && headers.size >= 8) {

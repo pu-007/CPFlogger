@@ -29,6 +29,7 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.hapticfeedback.HapticFeedbackType
 import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalHapticFeedback
+import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider
@@ -97,6 +98,7 @@ private fun CpfAppRoot(
 ) {
     val state by model.state.collectAsState()
     val haptic = LocalHapticFeedback.current
+    val uriHandler = LocalUriHandler.current
     val scope = rememberCoroutineScope()
     val snackHost = remember { SnackbarHostState() }
     val drawerState = rememberDrawerState(DrawerValue.Closed)
@@ -108,11 +110,12 @@ private fun CpfAppRoot(
     }
     var mealSeed by rememberSaveable { mutableStateOf("") }
     var editingMealId by rememberSaveable { mutableStateOf("") }
+    var quickTimeMealId by rememberSaveable { mutableStateOf("") }
+    var quickRenameMealId by rememberSaveable { mutableStateOf("") }
     var pendingHistoryPasteParsed by remember { mutableStateOf<Parsed?>(null) }
-    var historyPasteTimeText by rememberSaveable { mutableStateOf("12:00") }
+    var historyPasteTime by remember { mutableStateOf(LocalTime.of(12, 0)) }
     var lastPastedText by remember { mutableStateOf("") }
     var lastPastedClock by remember { mutableLongStateOf(-20_000L) }
-
     fun showFeedback(message: String, actionLabel: String? = null, onAction: () -> Unit = {}) {
         snackHost.currentSnackbarData?.dismiss()
         scope.launch {
@@ -193,7 +196,7 @@ private fun CpfAppRoot(
             onCopyPrompt = {
                 writeClipboard("AI估餐提示词", state.aiPrompt)
                 scope.launch { drawerState.close() }
-                showFeedback("提示词已复制！去豆包/千问发照片，或存进输入法快捷短语吧")
+                showFeedback("提示词已复制！推荐去 Gemini / 蚂蚁阿福发图，并可在 --- 后语音补充细节")
             },
         )
     }
@@ -296,17 +299,17 @@ private fun CpfAppRoot(
                                 val nowClock = SystemClock.elapsedRealtime()
                                 if (clip == lastPastedText && nowClock - lastPastedClock < 10_000L) {
                                     showFeedback("刚才已经记过这一顿啦", "再记一份") {
-                                        val meal = Meal(parsed.raw, parsed.note, nowTime(), day.factor)
+                                        val meal = Meal(parsed.raw, parsed.note, nowTime(), day.factor, extras = parsed.extras)
                                         commitMealWithUndo(day, meal)
                                     }
                                 } else if (!state.isToday) {
                                     pendingHistoryPasteParsed = parsed
-                                    historyPasteTimeText = "12:00"
+                                    historyPasteTime = LocalTime.of(12, 0)
                                     activeSheet = ActiveSheet.HISTORY_PASTE_TIME
                                 } else {
                                     lastPastedText = clip
                                     lastPastedClock = nowClock
-                                    val meal = Meal(parsed.raw, parsed.note, nowTime(), day.factor)
+                                    val meal = Meal(parsed.raw, parsed.note, nowTime(), day.factor, extras = parsed.extras)
                                     commitMealWithUndo(day, meal)
                                 }
                             }
@@ -346,12 +349,12 @@ private fun CpfAppRoot(
                                         }
                                     },
                                     onEditFactorClick = { activeSheet = ActiveSheet.EDIT_FACTOR },
-                                    onOpenCalcBasis = {
-                                        model.openReference(
-                                            path = "好人松松/计算依据/公式与口径对照.md",
-                                            anchor = "macro-split",
-                                            fromRoute = MainRoute.DAY,
-                                        )
+                                    onOpenReference = { path, anchor ->
+                                        model.openReference(path, anchor, fromRoute = MainRoute.DAY)
+                                    },
+                                    onOpenVideo = { url -> runCatching { uriHandler.openUri(url) } },
+                                    onDismissOnboarding = {
+                                        model.updatePreferences({ it.copy(onboardingDismissed = true) })
                                     },
                                     onSelectDate = { d -> model.openDate(d, switchToDayRoute = true) },
                                     onAcceptWeightSuggestion = {
@@ -360,9 +363,11 @@ private fun CpfAppRoot(
                                         }
                                     },
                                     onDismissWeightSuggestion = { model.dismissWeightGoalSuggestion() },
+                                    onQuickEditMealTime = { m -> quickTimeMealId = m.id.toString() },
+                                    onQuickRenameMeal = { m -> quickRenameMealId = m.id.toString() },
                                     onEditMeal = { m ->
                                         editingMealId = m.id.toString()
-                                        mealSeed = m.raw.input() + if (m.note.isBlank()) "" else " #${m.note}"
+                                        mealSeed = m.toEditableInput()
                                         activeSheet = ActiveSheet.MEAL_INPUT
                                     },
                                     onToggleExactMeal = { m ->
@@ -394,7 +399,7 @@ private fun CpfAppRoot(
                                     },
                                     onCopyPrompt = {
                                         writeClipboard("AI估餐提示词", state.aiPrompt)
-                                        showFeedback("提示词已复制！去豆包/千问发照片，或存进输入法快捷短语吧")
+                                        showFeedback("提示词已复制！推荐去 Gemini / 蚂蚁阿福发图，并可在 --- 后语音补充细节")
                                     },
                                 )
                             }
@@ -457,7 +462,7 @@ private fun CpfAppRoot(
                                 },
                                 onCopyPrompt = { p ->
                                     writeClipboard("AI估餐提示词", p)
-                                    showFeedback("提示词已复制！去豆包/千问发照片，或存进输入法快捷短语吧")
+                                    showFeedback("提示词已复制！推荐去 Gemini / 蚂蚁阿福发图，并可在 --- 后语音补充细节")
                                 },
                                 onSavePrompt = { p ->
                                     model.saveAiPrompt(p) { showFeedback("自定义提示词已保存") }
@@ -479,6 +484,9 @@ private fun CpfAppRoot(
                                         fromRoute = MainRoute.SETTINGS,
                                     )
                                 },
+                                onOpenReference = { path, anchor ->
+                                    model.openReference(path, anchor, fromRoute = MainRoute.SETTINGS)
+                                },
                                 onRequestExport = { exportLauncher.launch(null) },
                                 onRequestImport = { importLauncher.launch(null) },
                                 onRequestNotificationPermissionIfNeeded = {
@@ -499,6 +507,10 @@ private fun CpfAppRoot(
                 existingPlan = state.activePlan,
                 existingBody = state.latestBody,
                 onDismiss = { activeSheet = ActiveSheet.NONE },
+                onOpenReference = { path, anchor ->
+                    activeSheet = ActiveSheet.NONE
+                    model.openReference(path, anchor, fromRoute = MainRoute.DAY)
+                },
                 onSavePlan = { plan ->
                     model.saveFullPlan(plan, recordBodyMeasurement = true, applyToCurrentToday = true) {
                         activeSheet = ActiveSheet.NONE
@@ -516,13 +528,12 @@ private fun CpfAppRoot(
                 clipboardReader = readClipboardOnce,
                 onCopyPrompt = {
                     writeClipboard("AI估餐提示词", state.aiPrompt)
-                    showFeedback("提示词已复制！去豆包/千问发照片，或存进输入法快捷短语吧")
+                    showFeedback("提示词已复制！推荐去 Gemini / 蚂蚁阿福发图，并可在 --- 后语音补充细节")
                 },
                 onDismiss = { activeSheet = ActiveSheet.NONE },
                 onSave = { meal -> commitMealWithUndo(day, meal) },
             )
         }
-
         if (activeSheet == ActiveSheet.EDIT_TARGET && day != null) {
             EditDayTargetSheet(
                 day = day,
@@ -579,40 +590,54 @@ private fun CpfAppRoot(
         }
 
         if (activeSheet == ActiveSheet.HISTORY_PASTE_TIME && day != null && pendingHistoryPasteParsed != null) {
-            val parsedTime = runCatching {
-                val p = historyPasteTimeText.trim().split(':', '：')
-                if (p.size == 2) LocalTime.of(p[0].toInt(), p[1].toInt()) else null
-            }.getOrNull()
-            AlertDialog(
-                onDismissRequest = { activeSheet = ActiveSheet.NONE },
-                title = { Text("补记 ${day.date} 的用餐时间") },
-                text = {
-                    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("已识别：${pendingHistoryPasteParsed!!.raw.displaySlash()} g ${pendingHistoryPasteParsed!!.note}")
-                        OutlinedTextField(
-                            value = historyPasteTimeText,
-                            onValueChange = { historyPasteTimeText = it },
-                            label = { Text("那天几点吃的？(HH:mm)") },
-                            singleLine = true,
-                        )
-                    }
-                },
-                confirmButton = {
-                    Button(
-                        enabled = parsedTime != null,
-                        onClick = {
-                            val p = pendingHistoryPasteParsed!!
-                            val meal = Meal(p.raw, p.note, parsedTime!!, day.factor)
-                            commitMealWithUndo(day, meal)
-                        },
-                    ) { Text("确定补记") }
-                },
-                dismissButton = {
-                    TextButton(onClick = { activeSheet = ActiveSheet.NONE }) { Text("取消") }
+            MealClockTimePickerDialog(
+                title = "补记 ${day.date} 的用餐时间",
+                initialTime = historyPasteTime,
+                onDismiss = { activeSheet = ActiveSheet.NONE },
+                onConfirm = { picked ->
+                    val p = pendingHistoryPasteParsed!!
+                    val meal = Meal(p.raw, p.note, picked, day.factor, extras = p.extras)
+                    commitMealWithUndo(day, meal)
                 },
             )
         }
 
+        if (quickTimeMealId.isNotEmpty() && day != null) {
+            val targetMeal = day.meals.find { it.id.toString() == quickTimeMealId }
+            if (targetMeal != null) {
+                MealClockTimePickerDialog(
+                    title = "修改用餐时间（${targetMeal.note.ifBlank { "本餐" }}）",
+                    initialTime = targetMeal.time,
+                    onDismiss = { quickTimeMealId = "" },
+                    onConfirm = { picked ->
+                        quickTimeMealId = ""
+                        model.commitDay(day.date, { cur -> cur.put(targetMeal.copy(time = picked)) }) {
+                            showFeedback("已将用餐时间调整为 $picked")
+                        }
+                    },
+                )
+            } else {
+                quickTimeMealId = ""
+            }
+        }
+
+        if (quickRenameMealId.isNotEmpty() && day != null) {
+            val targetMeal = day.meals.find { it.id.toString() == quickRenameMealId }
+            if (targetMeal != null) {
+                QuickRenameMealDialog(
+                    meal = targetMeal,
+                    onDismiss = { quickRenameMealId = "" },
+                    onConfirm = { newName ->
+                        quickRenameMealId = ""
+                        model.commitDay(day.date, { cur -> cur.put(targetMeal.copy(note = newName)) }) {
+                            showFeedback("已更新餐次名称")
+                        }
+                    },
+                )
+            } else {
+                quickRenameMealId = ""
+            }
+        }
         state.pendingConflicts.firstOrNull()?.let { conflict ->
             ImportConflictDialog(
                 conflict = conflict,
@@ -652,6 +677,7 @@ private fun CpfAppRoot(
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DayPageContent(
     day: Day,
@@ -661,16 +687,23 @@ private fun DayPageContent(
     onEditTargetClick: () -> Unit,
     onSwitchDayType: (DayType) -> Unit,
     onEditFactorClick: () -> Unit,
-    onOpenCalcBasis: () -> Unit,
+    onOpenReference: (path: String, anchor: String?) -> Unit,
+    onOpenVideo: (String) -> Unit,
+    onDismissOnboarding: () -> Unit,
     onSelectDate: (LocalDate) -> Unit,
     onAcceptWeightSuggestion: () -> Unit,
     onDismissWeightSuggestion: () -> Unit,
+    onQuickEditMealTime: (Meal) -> Unit,
+    onQuickRenameMeal: (Meal) -> Unit,
     onEditMeal: (Meal) -> Unit,
     onToggleExactMeal: (Meal) -> Unit,
     onDeleteMeal: (Meal) -> Unit,
     onSaveNote: (String) -> Unit,
     onCopyPrompt: () -> Unit,
 ) {
+    var expandedMealIds by rememberSaveable(day.date.toString()) { mutableStateOf(emptyList<String>()) }
+    val allExpanded = day.meals.isNotEmpty() && day.meals.all { it.id.toString() in expandedMealIds }
+
     LazyColumn(
         modifier = Modifier
             .fillMaxSize()
@@ -683,7 +716,7 @@ private fun DayPageContent(
         ),
         verticalArrangement = Arrangement.spacedBy(12.dp),
     ) {
-        // 1. Top Red Quick-Setup Capsule + Live Height/Weight/BMI Bar!
+        // 1. Top Red Quick-Setup Capsule + Live Height/Weight/BMI Bar
         item(key = "top_quick_bar") {
             QuickSetupRedBanner(
                 hasSetup = !state.needsQuickSetup,
@@ -691,6 +724,18 @@ private fun DayPageContent(
                 onQuickSetupClick = onQuickSetupClick,
                 onBodyPillClick = onRecordWeightClick,
             )
+        }
+
+        // 1.5 Beginner Onboarding Card (Gemini / 蚂蚁阿福 / Voice supplement tip)
+        if (!state.preferences.onboardingDismissed && (state.needsQuickSetup || state.summaries.size <= 3)) {
+            item(key = "beginner_onboarding") {
+                BeginnerOnboardingCard(
+                    onCopyPrompt = onCopyPrompt,
+                    onQuickSetup = onQuickSetupClick,
+                    onOpenGuide = { onOpenReference("好人松松/导读/食物避坑与定量速查.md", null) },
+                    onDismiss = onDismissOnboarding,
+                )
+            }
         }
 
         // Gentle Weight Update Goal Suggestion Card (Spec D4)
@@ -731,7 +776,16 @@ private fun DayPageContent(
                 onSwitchDayType = onSwitchDayType,
                 onFactorClick = onEditFactorClick,
                 onBodyClick = onRecordWeightClick,
-                onCalcBasisClick = onOpenCalcBasis,
+                onCalcBasisClick = { onOpenReference("好人松松/计算依据/公式与口径对照.md", "macro-split") },
+            )
+        }
+
+        // 2.5 Daily SongSong Science Quote Card (每日一句 + 文档与视频直达)
+        item(key = "daily_knowledge_tip") {
+            DailyKnowledgeTipCard(
+                date = day.date,
+                onOpenReference = onOpenReference,
+                onOpenVideo = onOpenVideo,
             )
         }
 
@@ -744,20 +798,41 @@ private fun DayPageContent(
             )
         }
 
-        // 4. Meal List Section
+        // 4. Meal List Section with One-Tap Expand/Collapse All!
         item(key = "meals_header") {
-            Row(
+            FlowRow(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+                verticalArrangement = Arrangement.Center,
             ) {
-                Text(
-                    text = "用餐记录 · ${day.meals.size} 餐",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                )
+                Row(
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                ) {
+                    Text(
+                        text = "用餐记录 · ${day.meals.size} 餐",
+                        style = MaterialTheme.typography.titleMedium,
+                        fontWeight = FontWeight.Bold,
+                    )
+                    if (day.meals.isNotEmpty()) {
+                        FilledTonalButton(
+                            onClick = {
+                                expandedMealIds = if (allExpanded) emptyList()
+                                else day.meals.map { it.id.toString() }
+                            },
+                            shape = CircleShape,
+                            contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
+                            modifier = Modifier.height(30.dp),
+                        ) {
+                            Text(
+                                text = if (allExpanded) "全部折叠 ▴" else "一键展开 ▾",
+                                style = MaterialTheme.typography.labelMedium,
+                            )
+                        }
+                    }
+                }
                 TextButton(onClick = onCopyPrompt) {
-                    Text("📋 复制 AI 估餐提示词")
+                    Text("📋 复制 AI 提示词")
                 }
             }
         }
@@ -774,7 +849,7 @@ private fun DayPageContent(
                         if (state.isToday) {
                             Text("今天还没记饭菜呢 🥗", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                             Text(
-                                "拍张照发给常用的 AI，点一下代码块右上角复制，回到这里点下方「＋ 智能粘贴」就能 1 秒记一笔。",
+                                "拍照发给 Gemini 或蚂蚁阿福，贴上提示词并在末尾 --- 下方语音补充真实份量；复制 AI 代码块回这里点「＋ 智能粘贴」1 秒入账。",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -791,10 +866,17 @@ private fun DayPageContent(
             }
         } else {
             items(day.meals, key = { it.id.toString() }) { meal ->
-                MealEntryCard(
+                val idStr = meal.id.toString()
+                val isExpanded = idStr in expandedMealIds
+                MealEntryCardV2(
                     day = day,
                     meal = meal,
-                    onEditTime = { onEditMeal(meal) },
+                    expanded = isExpanded,
+                    onToggleExpand = {
+                        expandedMealIds = if (isExpanded) expandedMealIds - idStr else expandedMealIds + idStr
+                    },
+                    onQuickEditTime = { onQuickEditMealTime(meal) },
+                    onQuickEditName = { onQuickRenameMeal(meal) },
                     onToggleExactFactor = { onToggleExactMeal(meal) },
                     onEditContent = { onEditMeal(meal) },
                     onDelete = { onDeleteMeal(meal) },

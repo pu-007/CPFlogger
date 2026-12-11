@@ -28,6 +28,7 @@ fun QuickSetupBottomSheet(
     existingPlan: PlanEntry?,
     existingBody: BodyProfile?,
     onDismiss: () -> Unit,
+    onOpenReference: (path: String, anchor: String?) -> Unit,
     onSavePlan: (PlanEntry) -> Unit,
 ) {
     var heightText by rememberSaveable { mutableStateOf((existingBody?.heightCm ?: existingPlan?.heightCm ?: BigDecimal("170")).display()) }
@@ -91,11 +92,10 @@ fun QuickSetupBottomSheet(
                 fontWeight = FontWeight.Bold,
             )
             Text(
-                text = "填好身高体重和阶段，自动按好人松松套表算出基础代谢、每日热量与碳蛋脂配额，30 秒全部配齐。",
+                text = "填好身高体重和阶段，自动按好人松松套表算出基础代谢、每日热量与碳蛋脂配额，30 秒全部配齐。各项旁均可一键跳原文档和公式说明。",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
-
             Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                 OutlinedTextField(
                     value = heightText,
@@ -113,13 +113,27 @@ fun QuickSetupBottomSheet(
                 )
             }
             if (bmiPreview != null) {
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "当前 BMI ${bmiPreview.bmi.display()} · ${bmiPreview.bmiRangeLabel}",
+                        style = MaterialTheme.typography.labelLarge,
+                        color = MaterialTheme.colorScheme.primary,
+                    )
+                    TextButton(
+                        onClick = { onOpenReference("好人松松/计算依据/公式与口径对照.md", "bmi") },
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                    ) { Text("BMI怎么看？↗", style = MaterialTheme.typography.labelMedium) }
+                }
                 Text(
-                    text = "当前 BMI ${bmiPreview.bmi.display()} · ${bmiPreview.bmiRangeLabel}",
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.primary,
+                    text = "💡 松松建议：减脂到男 BMI 22–23 / 女 20–21 即可转增肌；增肌到男 23–25 / 女 21–23 转减脂。",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -176,21 +190,55 @@ fun QuickSetupBottomSheet(
                 }
             }
 
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = cardioText,
-                    onValueChange = { cardioText = it },
-                    label = { Text("每周有氧 (kcal/周)") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f),
-                )
+            // Cardio input + Direct jump to Sheet 16 Cardio Table + Weight-aware scientific guidance!
+            Surface(
+                color = MaterialTheme.colorScheme.surfaceContainerLow,
+                shape = RoundedCornerShape(14.dp),
+                modifier = Modifier.fillMaxWidth(),
+            ) {
+                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(
+                        Modifier.fillMaxWidth(),
+                        horizontalArrangement = Arrangement.spacedBy(8.dp),
+                        verticalAlignment = Alignment.CenterVertically,
+                    ) {
+                        OutlinedTextField(
+                            value = cardioText,
+                            onValueChange = { cardioText = it },
+                            label = { Text("每周有氧 (kcal/周)") },
+                            singleLine = true,
+                            modifier = Modifier.weight(1f),
+                        )
+                        FilledTonalButton(
+                            onClick = { onOpenReference("好人松松/有氧/16-有氧热量消耗.md", null) },
+                            shape = CircleShape,
+                        ) {
+                            Text("🏃 查有氧表")
+                        }
+                    }
+                    Text(
+                        text = SongSongKnowledgeBase.cardioGuidanceFor(phase, weightKg),
+                        style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant,
+                    )
+                }
+            }
+
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
                 OutlinedTextField(
                     value = factorText,
                     onValueChange = { factorText = it },
-                    label = { Text("AI 防少算系数") },
+                    label = { Text("AI 防少算修正系数") },
                     singleLine = true,
                     modifier = Modifier.weight(1f),
                 )
+                TextButton(
+                    onClick = { onOpenReference("好人松松/计算依据/公式与口径对照.md", "calorie-scope") }
+                ) { Text("为什么乘系数？↗", style = MaterialTheme.typography.labelMedium) }
             }
             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                 listOf("1.00" to "原值 ×1.00", "1.10" to "微调 ×1.10", "1.20" to "推荐 ×1.20", "1.25" to "套表 ×1.25").forEach { (v, lbl) ->
@@ -200,7 +248,11 @@ fun QuickSetupBottomSheet(
                     )
                 }
             }
-
+            Text(
+                text = "💡 双标水研究显示定量饮食平均少报 ~19%；整餐估算推荐 ×1.20，自己称重可单餐点原值 ×1.00。",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             // Live Formula Preview Box
             Surface(
                 color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
@@ -233,6 +285,16 @@ fun QuickSetupBottomSheet(
                                     text = "• 每日目标：${d.kcal.display(0)} kcal · 碳 ${d.quotas.carbs.display()}g / 蛋 ${d.quotas.protein.display()}g / 脂 ${d.quotas.fat.display()}g（供能比 ${d.ratioDisplay}）",
                                     style = MaterialTheme.typography.bodyMedium,
                                 )
+                            }
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                TextButton(
+                                    onClick = { onOpenReference("好人松松/计算依据/公式与口径对照.md", "bmr-tdee") },
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                ) { Text("📐 看 BMR/配额公式 ↗", style = MaterialTheme.typography.labelMedium) }
+                                TextButton(
+                                    onClick = { onOpenReference("好人松松/导读/视频精华与时间戳索引.md", "v1-tool") },
+                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                ) { Text("🎬 视频要点索引 ↗", style = MaterialTheme.typography.labelMedium) }
                             }
                         }
                         is FormulaOutcome.QuotaConflict -> {
@@ -301,12 +363,13 @@ fun MealInputBottomSheet(
 ) {
     val isHistory = day.date != LocalDate.now()
     var text by rememberSaveable { mutableStateOf(initialText) }
-    var timeText by rememberSaveable {
+    var selectedTime by remember {
         mutableStateOf(
-            editingMeal?.time?.toString()
-                ?: if (isHistory) "12:00" else LocalTime.now().withSecond(0).withNano(0).toString()
+            editingMeal?.time
+                ?: if (isHistory) LocalTime.of(12, 0) else LocalTime.now().withSecond(0).withNano(0)
         )
     }
+    var showClockPicker by remember { mutableStateOf(false) }
     var exactMode by rememberSaveable {
         mutableStateOf(editingMeal?.isExactWeight ?: false)
     }
@@ -315,15 +378,7 @@ fun MealInputBottomSheet(
     }
 
     val diagnosis = remember(text) { diagnoseMealInput(text) }
-    val parsedTime = remember(timeText) {
-        runCatching {
-            val clean = timeText.trim()
-            val parts = clean.split(':', '：')
-            if (parts.size == 2) LocalTime.of(parts[0].toInt(), parts[1].toInt()) else null
-        }.getOrNull()
-    }
     val effectiveFactor = if (exactMode) BigDecimal.ONE else decimal(customFactorText)?.takeIf { it.signum() > 0 }
-
     val dateLabel = remember(day.date) { day.date.format(DateTimeFormatter.ofPattern("M月d日")) }
 
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
@@ -354,23 +409,25 @@ fun MealInputBottomSheet(
                     style = MaterialTheme.typography.titleLarge,
                     fontWeight = FontWeight.Bold,
                 )
-                OutlinedTextField(
-                    value = timeText,
-                    onValueChange = { timeText = it },
-                    label = { Text(if (isHistory && editingMeal == null) "🕒 选个时间" else "🕒 时间") },
-                    singleLine = true,
-                    modifier = Modifier.width(126.dp),
-                )
+                FilledTonalButton(
+                    onClick = { showClockPicker = true },
+                    shape = CircleShape,
+                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
+                ) {
+                    Text(
+                        text = if (isHistory && editingMeal == null) "🕒 选时间 $selectedTime ▾" else "🕒 $selectedTime ▾",
+                        fontWeight = FontWeight.Bold,
+                    )
+                }
             }
-
             OutlinedTextField(
                 value = text,
                 onValueChange = { text = it },
-                placeholder = { Text("例：60/30/10 #牛肉饭（碳水/蛋白/脂肪，单位都是克）") },
+                placeholder = { Text("例：60/30/10 #牛肉饭 | 纤维:4g 油:8g 盐:2.5g 维:缺维C 氨:完全") },
                 modifier = Modifier.fillMaxWidth(),
             )
 
-            // Quick symbol bar requested in UX spec 3.2!
+            // Quick symbol bar including micronutrient template insert!
             FlowRow(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(6.dp),
@@ -381,7 +438,15 @@ fun MealInputBottomSheet(
                 )
                 AssistChip(
                     onClick = { text += if (text.endsWith(" ")) "#" else " #" },
-                    label = { Text(" #备注 ") },
+                    label = { Text(" #菜名 ") },
+                )
+                AssistChip(
+                    onClick = {
+                        if (!text.contains("|")) {
+                            text += " | 纤维:5g 油:8g 盐:2g 维:均衡 氨:完全"
+                        }
+                    },
+                    label = { Text(" +微营养/油盐模板 ") },
                 )
                 AssistChip(
                     onClick = {
@@ -396,7 +461,6 @@ fun MealInputBottomSheet(
                     label = { Text("已是准数，不乘系数 ×1.00") },
                 )
             }
-
             if (!exactMode) {
                 Row(
                     verticalAlignment = Alignment.CenterVertically,
@@ -442,11 +506,20 @@ fun MealInputBottomSheet(
                             } else {
                                 "原始 ${diagnosis.raw.kcal.display(0)} kcal  →  按 ×${f.display(2)} 计入 ${(diagnosis.raw.kcal * f).display(0)} kcal · 供能比 ${diagnosis.raw.ratio}"
                             }
-                            Text(
-                                text = previewText,
-                                style = MaterialTheme.typography.bodyMedium,
-                                fontWeight = FontWeight.SemiBold,
-                            )
+                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                Text(
+                                    text = previewText,
+                                    style = MaterialTheme.typography.bodyMedium,
+                                    fontWeight = FontWeight.SemiBold,
+                                )
+                                if (!diagnosis.extras.isEmpty) {
+                                    Text(
+                                        text = "微营养：${diagnosis.extras.toInputSegment()}",
+                                        style = MaterialTheme.typography.labelMedium,
+                                        color = MaterialTheme.colorScheme.primary,
+                                    )
+                                }
+                            }
                         }
                         is ParseMealResult.NeedsCorrection -> {
                             Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
@@ -466,15 +539,7 @@ fun MealInputBottomSheet(
                 }
             }
 
-            if (parsedTime == null) {
-                Text(
-                    text = "用餐时间请写成 12:30 这样的格式哦。",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = LocalCpfColors.current.gentleError,
-                )
-            }
-
-            val canSave = diagnosis is ParseMealResult.Success && parsedTime != null && effectiveFactor != null
+            val canSave = diagnosis is ParseMealResult.Success && effectiveFactor != null
             Button(
                 enabled = canSave,
                 onClick = {
@@ -483,17 +548,19 @@ fun MealInputBottomSheet(
                         editingMeal.copy(
                             raw = ok.raw,
                             note = ok.note,
-                            time = parsedTime!!,
+                            time = selectedTime,
                             factor = effectiveFactor!!,
                             isExactWeight = exactMode,
+                            extras = ok.extras,
                         )
                     } else {
                         Meal(
                             raw = ok.raw,
                             note = ok.note,
-                            time = parsedTime!!,
+                            time = selectedTime,
                             factor = effectiveFactor!!,
                             isExactWeight = exactMode,
+                            extras = ok.extras,
                         )
                     }
                     onSave(meal)
@@ -507,6 +574,103 @@ fun MealInputBottomSheet(
             }
         }
     }
+
+    if (showClockPicker) {
+        MealClockTimePickerDialog(
+            title = "选择用餐时间",
+            initialTime = selectedTime,
+            onDismiss = { showClockPicker = false },
+            onConfirm = { picked ->
+                selectedTime = picked
+                showClockPicker = false
+            },
+        )
+    }
+}
+
+@OptIn(ExperimentalMaterial3Api::class)
+@Composable
+fun MealClockTimePickerDialog(
+    title: String,
+    initialTime: LocalTime,
+    onDismiss: () -> Unit,
+    onConfirm: (LocalTime) -> Unit,
+) {
+    val pickerState = rememberTimePickerState(
+        initialHour = initialTime.hour,
+        initialMinute = initialTime.minute,
+        is24Hour = true,
+    )
+    var useKeyboardInput by rememberSaveable { mutableStateOf(false) }
+
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = {
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                TextButton(onClick = { useKeyboardInput = !useKeyboardInput }) {
+                    Text(if (useKeyboardInput) "🕐 时钟表盘" else "⌨️ 键盘输入")
+                }
+            }
+        },
+        text = {
+            Box(Modifier.fillMaxWidth(), contentAlignment = Alignment.Center) {
+                if (useKeyboardInput) {
+                    TimeInput(state = pickerState)
+                } else {
+                    TimePicker(state = pickerState)
+                }
+            }
+        },
+        confirmButton = {
+            Button(
+                onClick = { onConfirm(LocalTime.of(pickerState.hour, pickerState.minute)) }
+            ) { Text("确定时间") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+    )
+}
+
+@Composable
+fun QuickRenameMealDialog(
+    meal: Meal,
+    onDismiss: () -> Unit,
+    onConfirm: (String) -> Unit,
+) {
+    var nameText by rememberSaveable(meal.id.toString()) { mutableStateOf(meal.note) }
+    AlertDialog(
+        onDismissRequest = onDismiss,
+        title = { Text("修改餐次名称 / 备注") },
+        text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                Text(
+                    text = "${meal.time} · ${meal.adjusted.kcal.display(0)} kcal（${meal.adjusted.displaySlash()} g）",
+                    style = MaterialTheme.typography.bodyMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
+                )
+                OutlinedTextField(
+                    value = nameText,
+                    onValueChange = { nameText = it },
+                    label = { Text("菜名或备注（支持语音输入）") },
+                    placeholder = { Text("如：黄焖鸡去皮 + 半盒米饭") },
+                    singleLine = true,
+                    modifier = Modifier.fillMaxWidth(),
+                )
+            }
+        },
+        confirmButton = {
+            Button(onClick = { onConfirm(nameText.trim()) }) { Text("保存名称") }
+        },
+        dismissButton = {
+            TextButton(onClick = onDismiss) { Text("取消") }
+        },
+    )
 }
 
 @OptIn(ExperimentalMaterial3Api::class)

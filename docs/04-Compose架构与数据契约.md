@@ -84,10 +84,10 @@ data class MealEntry(
 ```kotlin
 sealed interface ParseMealResult {
     data class Success(
-        val rawMacros: MacrosGrams,
+        val raw: Macros,
         val note: String,
+        val extras: MealExtras = MealExtras.EMPTY, // 可选 `| 纤维:Xg 油:Xg 盐:Xg 钠:Xmg 维:... 氨:...`
     ) : ParseMealResult
-
     data class NeedsCorrection(
         val rawInput: String,
         val reason: CorrectionReason, // MISSING_NUMBERS, TOO_MANY_NUMBERS, HAS_RANGE, HAS_KCAL_UNIT, EMPTY_OR_UNRELATED

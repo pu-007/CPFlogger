@@ -35,6 +35,7 @@ fun SettingsScreen(
     onUpdatePreferences: ((UserPreferences) -> UserPreferences) -> Unit,
     onOpenCardioSheet: () -> Unit,
     onOpenCalcBasis: () -> Unit,
+    onOpenReference: (path: String, anchor: String?) -> Unit,
     onRequestExport: () -> Unit,
     onRequestImport: () -> Unit,
     onRequestNotificationPermissionIfNeeded: () -> Unit,
@@ -134,14 +135,28 @@ fun SettingsScreen(
             }
             if (heightCm != null && weightKg != null) {
                 val bp = BodyProfile(heightCm, weightKg, LocalDate.now())
+                Row(
+                    Modifier.fillMaxWidth(),
+                    horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalAlignment = Alignment.CenterVertically,
+                ) {
+                    Text(
+                        text = "当前 BMI ${bp.bmi.display()} · ${bp.bmiRangeLabel}",
+                        style = MaterialTheme.typography.bodyMedium,
+                        color = MaterialTheme.colorScheme.primary,
+                        fontWeight = FontWeight.SemiBold,
+                    )
+                    TextButton(
+                        onClick = { onOpenReference("好人松松/计算依据/公式与口径对照.md", "bmi") },
+                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                    ) { Text("BMI转阶段线 ↗", style = MaterialTheme.typography.labelMedium) }
+                }
                 Text(
-                    text = "当前 BMI ${bp.bmi.display()} · ${bp.bmiRangeLabel}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                    fontWeight = FontWeight.SemiBold,
+                    text = "💡 松松建议：男 BMI 22–23 / 女 20–21 即可停减脂转增肌；增肌至男 23–25 / 女 21–23 转减脂。",
+                    style = MaterialTheme.typography.labelMedium,
+                    color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
             }
-
             Row(
                 Modifier.fillMaxWidth(),
                 horizontalArrangement = Arrangement.spacedBy(10.dp),
@@ -182,6 +197,11 @@ fun SettingsScreen(
                     )
                 }
             }
+            Text(
+                text = "💡 减脂看 1–2 周体重变化（两三天全是水钠波动）；增肌月增重男 ≤1kg、女 ≤0.5kg 才算干净。",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
 
             Text("平时做力量训练吗", style = MaterialTheme.typography.labelLarge)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -196,7 +216,11 @@ fun SettingsScreen(
                     label = { Text("平时不练") },
                 )
             }
-
+            Text(
+                text = "💡 有力训会区分力训日（高碳水练后餐）与休息日（只降碳水，蛋白脂肪不变）。",
+                style = MaterialTheme.typography.labelMedium,
+                color = MaterialTheme.colorScheme.onSurfaceVariant,
+            )
             if (hasLifting) {
                 Text("力训基础（力训日额外加上训练消耗）", style = MaterialTheme.typography.labelLarge)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -227,7 +251,7 @@ fun SettingsScreen(
                 }
             }
             Text(
-                text = "填入后自动除以 7 平摊到每天（当前约 ${(cardio.divide(BigDecimal("7"), 0, java.math.RoundingMode.HALF_UP)).toPlainString()} kcal/天）。",
+                text = "填入后自动除以 7 平摊到每天（当前约 ${(cardio.divide(BigDecimal("7"), 0, java.math.RoundingMode.HALF_UP)).toPlainString()} kcal/天）。${SongSongKnowledgeBase.cardioGuidanceFor(phase, weightKg)}",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -513,14 +537,24 @@ fun SettingsScreen(
                 }
             }
             Text(
-                text = "小技巧：提示词已内置松松套表的熟米饭/面条/鸡腿定量与吸油菜避坑基准，并要求 AI 最后输出 Markdown 代码块，点代码块右上角复制后回 CPF 点「＋ 智能粘贴」1 秒入账。",
+                text = "小技巧：推荐使用 Gemini 或蚂蚁阿福拍图估餐；提示词末尾已留 --- 换行补充区，粘贴后可直接语音补一句「米饭只吃一半/鸡腿去皮」。复制 AI 末尾代码块回 CPF 点「＋ 智能粘贴」1 秒入账（含可选纤维/油盐/维生素/氨基酸）。",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
-            Text("减脂期 · 估餐修正系数", style = MaterialTheme.typography.labelLarge)
+            Row(
+                Modifier.fillMaxWidth(),
+                horizontalArrangement = Arrangement.SpaceBetween,
+                verticalAlignment = Alignment.CenterVertically,
+            ) {
+                Text("减脂期 · 估餐修正系数", style = MaterialTheme.typography.labelLarge)
+                TextButton(
+                    onClick = { onOpenReference("好人松松/计算依据/公式与口径对照.md", "calorie-scope") },
+                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                ) { Text("系数科学依据 ↗", style = MaterialTheme.typography.labelMedium) }
+            }
             FactorPresetRow(cutFactorText) { cutFactorText = it }
             Text("增肌期 · 估餐修正系数", style = MaterialTheme.typography.labelLarge)
             FactorPresetRow(bulkFactorText) { bulkFactorText = it }
