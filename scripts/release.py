@@ -90,6 +90,12 @@ def release(version: str, publish_github: bool) -> None:
     try:
         path.write_text(version + "\n")
         subprocess.run(["just", "test", "build"], check=True)
+        notes = collect_commit_notes(prev_tag, tag)
+        subprocess.run(
+            ["gh", "release", "view", tag],
+            stdout=subprocess.DEVNULL,
+            stderr=subprocess.DEVNULL,
+        )
         if version != old.strip():
             git("commit", "--only", "-m", f"release: {tag}", "--", "VERSION")
     except BaseException:
@@ -100,7 +106,8 @@ def release(version: str, publish_github: bool) -> None:
         git("tag", "-a", tag, "-m", tag)
 
     apk_path = Path("release") / f"CPF-{version}-arm64-v8a.apk"
-    notes = collect_commit_notes(prev_tag, tag)
+    if not notes:
+        notes = collect_commit_notes(prev_tag, tag)
     print(f"已准备发布 {tag} -> {apk_path}\n变更提交记录：\n{notes}")
 
     if publish_github:
