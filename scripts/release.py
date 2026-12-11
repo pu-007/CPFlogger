@@ -28,7 +28,7 @@ def publish_github_release(version: str, tag: str, apk_path: Path, notes: str) -
     if not apk_path.is_file():
         sys.exit(f"未找到安装包：{apk_path}")
 
-    notes = notes.rstrip() + "\n\n详细见 CHANGELOG"
+    notes = notes.rstrip() + "\n\n详细见 [CHANGELOG](https://github.com/pu-007/CPFlogger/blob/main/CHANGELOG.md)"
 
     remotes = git("remote").splitlines()
     if "origin" not in remotes:
