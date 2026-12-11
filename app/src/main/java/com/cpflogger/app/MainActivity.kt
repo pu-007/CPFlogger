@@ -15,6 +15,7 @@ import androidx.activity.result.contract.ActivityResultContracts
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.LazyColumn
+import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.lazy.items
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
@@ -65,7 +66,7 @@ class MainActivity : ComponentActivity() {
     override fun onCreate(savedInstanceState: Bundle?) {
         super.onCreate(savedInstanceState)
         @Suppress("DEPRECATION")
-        setTaskDescription(android.app.ActivityManager.TaskDescription("碳蛋脂", R.mipmap.ic_launcher))
+        setTaskDescription(android.app.ActivityManager.TaskDescription("碳蛋脂", R.mipmap.cpf_launcher_bitmap))
         enableEdgeToEdge()
         val model = ViewModelProvider(this)[DayModel::class.java]
         val clipboard = getSystemService(ClipboardManager::class.java)
@@ -362,6 +363,7 @@ private fun CpfAppRoot(
                                     day = day,
                                     state = state,
                                     onQuickSetupClick = ::openSetup,
+                                    onOpenSettings = { model.navigate(MainRoute.SETTINGS) },
                                     onRecordWeightClick = { activeSheet = ActiveSheet.RECORD_WEIGHT },
                                     onEditTargetClick = { activeSheet = ActiveSheet.EDIT_TARGET },
                                     onSwitchDayType = { newDt ->
@@ -431,6 +433,7 @@ private fun CpfAppRoot(
                                 day = day,
                                 summaries = state.summaries,
                                 measurements = state.measurements,
+                                plans = state.plans,
                                 onSelectDate = { d -> model.openDate(d, switchToDayRoute = true) },
                             )
                         }
@@ -458,7 +461,7 @@ private fun CpfAppRoot(
                                     }
                                 },
                                 onApplyWeeklyCardio = { weeklyKcal ->
-                                    if (returnToSetup || state.activePlan == null) {
+                                    if (returnToSetup || state.currentPlan == null) {
                                         setupDraft = (setupDraft ?: SetupDraft.from(state.activePlan, state.latestBody))
                                             .copy(cardioText = weeklyKcal.display(0))
                                         returnToSetup = false
@@ -475,8 +478,8 @@ private fun CpfAppRoot(
 
                         MainRoute.SETTINGS -> {
                             SettingsScreen(
-                                activePlan = state.activePlan,
-                                latestBody = state.latestBody,
+                                activePlan = state.currentPlan,
+                                latestBody = EffectivePlanResolver.measurementEffectiveOn(state.measurements, state.today),
                                 preferences = state.preferences,
                                 aiPrompt = state.aiPrompt,
                                 onSavePlan = { newPlan, recBody, promptFirstPhase ->
@@ -597,7 +600,7 @@ private fun CpfAppRoot(
         state.pendingFirstPhaseSheet?.let { firstPhase ->
             FirstPhaseCoefficientSheet(
                 phase = firstPhase,
-                currentFactor = state.activePlan?.factorFor(firstPhase) ?: BigDecimal("1.20"),
+                currentFactor = state.currentPlan?.factorFor(firstPhase) ?: BigDecimal("1.20"),
                 onDismiss = { model.dismissFirstPhaseFactor() },
                 onConfirm = { chosen ->
                     model.confirmFirstPhaseFactor(firstPhase, chosen) {
@@ -609,7 +612,7 @@ private fun CpfAppRoot(
 
         if (activeSheet == ActiveSheet.RECORD_WEIGHT) {
             RecordMeasurementSheet(
-                latestMeasurement = state.measurements.maxByOrNull { it.date },
+                latestMeasurement = state.measurements.lastOrNull { it.date <= state.selectedDate },
                 fallbackBody = state.latestBody,
                 onDismiss = { activeSheet = ActiveSheet.NONE },
                 onSave = { h, w ->
@@ -715,6 +718,7 @@ private fun DayPageContent(
     day: Day,
     state: AppUiState,
     onQuickSetupClick: () -> Unit,
+    onOpenSettings: () -> Unit,
     onRecordWeightClick: () -> Unit,
     onEditTargetClick: () -> Unit,
     onSwitchDayType: (DayType) -> Unit,
@@ -736,7 +740,14 @@ private fun DayPageContent(
     var expandedMealIds by rememberSaveable(day.date.toString()) { mutableStateOf(emptyList<String>()) }
     val allExpanded = day.meals.isNotEmpty() && day.meals.all { it.id.toString() in expandedMealIds }
 
+    val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val showOnboarding = !state.preferences.onboardingDismissed && (state.needsQuickSetup || state.summaries.size <= 3)
+    // Quick bar, summary, daily tip and trend precede the meal header on every date.
+    val mealHeaderIndex = 4 + listOf(showOnboarding, state.pendingWeightSuggestion != null).count { it }
+
     LazyColumn(
+        state = listState,
         modifier = Modifier
             .fillMaxSize()
             .imePadding(),
@@ -753,17 +764,21 @@ private fun DayPageContent(
             QuickSetupRedBanner(
                 hasSetup = !state.needsQuickSetup,
                 body = day.body ?: state.latestBody,
-                onQuickSetupClick = onQuickSetupClick,
+                onPrimaryClick = {
+                    if (state.needsQuickSetup) onQuickSetupClick()
+                    else scope.launch { listState.scrollToItem(mealHeaderIndex) }
+                },
+                onOpenSettings = onOpenSettings,
                 onBodyPillClick = onRecordWeightClick,
             )
         }
 
         // 1.5 Beginner Onboarding Card (Gemini / 蚂蚁阿福 / Voice supplement tip)
-        if (!state.preferences.onboardingDismissed && (state.needsQuickSetup || state.summaries.size <= 3)) {
+        if (showOnboarding) {
             item(key = "beginner_onboarding") {
                 BeginnerOnboardingCard(
                     onCopyPrompt = onCopyPrompt,
-                    onQuickSetup = onQuickSetupClick,
+                    onQuickSetup = onQuickSetupClick.takeIf { state.needsQuickSetup },
                     onOpenGuide = { onOpenReference("好人松松/导读/食物避坑与定量速查.md", null) },
                     onDismiss = onDismissOnboarding,
                 )
@@ -863,6 +878,7 @@ private fun DayPageContent(
                         }
                     }
                 }
+                TextButton(onClick = { scope.launch { listState.scrollToItem(0) } }) { Text("↑ 回到顶部") }
                 TextButton(onClick = onCopyPrompt) {
                     Text("📋 复制 AI 提示词")
                 }

@@ -167,8 +167,8 @@ object DayMarkdown {
         val heightCm = head["heightCm"]?.takeIf { it != "_" }?.toBigDecimal()
         val weightKg = head["weightKg"]?.takeIf { it != "_" }?.toBigDecimal()
         val measuredOn = head["measuredOn"]?.takeIf { it != "_" }?.let(LocalDate::parse)
-        val body = if (heightCm != null && weightKg != null && measuredOn != null) {
-            BodyProfile(heightCm, weightKg, measuredOn)
+        val body = if (heightCm != null && weightKg != null) {
+            BodyProfile(heightCm, weightKg, measuredOn ?: date)
         } else null
 
         val meals = lines.filter { it.startsWith("<!-- cpf:meal-v2 ") }.map { line ->
@@ -179,7 +179,7 @@ object DayMarkdown {
                 note = b64Decode(kv["note"] ?: "_"),
                 time = LocalTime.parse(requireNotNull(kv["time"])),
                 factor = requireNotNull(kv["factor"]).toBigDecimal(),
-                isExactWeight = kv["exact"]?.toBooleanStrictOrNull() ?: false,
+                isExactWeight = kv["exact"]?.toBooleanStrictOrNull() ?: (kv["factor"]?.toBigDecimal()?.compareTo(BigDecimal.ONE) == 0),
                 id = UUID.fromString(requireNotNull(kv["id"])),
                 zone = ZoneId.of(kv["tz"] ?: ZoneId.systemDefault().id),
                 extras = parseMealExtras(extrasRaw),
@@ -241,17 +241,25 @@ object DayMarkdown {
 
 object ProfileMarkdown {
 
+    private fun checkedRows(split: SplitDocument, header: String, row: String): List<Map<String, String>> {
+        val lines = split.programZone.lines()
+        val meta = requireNotNull(lines.firstNotNullOfOrNull { parseKvComment(it, header) })
+        val entries = lines.filter { it.startsWith("<!-- cpf:$row ") }.map { requireNotNull(parseKvComment(it, row)) }
+        meta["count"]?.let { require(it.toInt() == entries.size) { "档案记录数不符" } }
+        return entries
+    }
+
     fun encodeMeasurements(entries: List<MeasurementEntry>, userNote: String = ""): String = buildString {
         appendLine("<!-- cpf:measurements-v1 count=${entries.size} -->")
         appendLine("# 身体实测档案")
         appendLine()
-        val sorted = entries.sortedByDescending { it.date }
+        val sorted = entries.sortedWith(MeasurementEntry.chronologicalOrder.reversed())
         if (sorted.isEmpty()) {
             appendLine("- 暂无记录")
         } else {
             for (m in sorted) {
                 val profile = m.toBodyProfile()
-                appendLine("<!-- cpf:measure id=${m.id} date=${m.date} heightCm=${m.heightCm.stripTrailingZeros().toPlainString()} weightKg=${m.weightKg.stripTrailingZeros().toPlainString()} -->")
+                appendLine("<!-- cpf:measure id=${m.id} date=${m.date} ts=${m.createdAtEpochMs} heightCm=${m.heightCm.stripTrailingZeros().toPlainString()} weightKg=${m.weightKg.stripTrailingZeros().toPlainString()} -->")
                 appendLine("- ${m.date} · 身高 ${m.heightCm.display()} cm · 体重 ${m.weightKg.display()} kg · BMI ${profile.bmi.display()}")
             }
         }
@@ -262,18 +270,18 @@ object ProfileMarkdown {
 
     fun decodeMeasurements(text: String): Pair<List<MeasurementEntry>, String> {
         val split = SplitBoundary.split(text)
-        val list = split.programZone.lines()
-            .mapNotNull { parseKvComment(it, "measure") }
+        val list = checkedRows(split, "measurements-v1", "measure")
             .map { kv ->
                 MeasurementEntry(
-                    id = kv["id"] ?: UUID.randomUUID().toString(),
+                    id = kv["id"] ?: UUID.nameUUIDFromBytes(kv.toSortedMap().toString().toByteArray()).toString(),
                     date = LocalDate.parse(requireNotNull(kv["date"])),
+                    createdAtEpochMs = kv["ts"]?.toLong() ?: 0L,
                     heightCm = requireNotNull(kv["heightCm"]).toBigDecimal(),
                     weightKg = requireNotNull(kv["weightKg"]).toBigDecimal(),
                 )
             }
             .distinctBy { it.id }
-            .sortedBy { it.date }
+            .sortedWith(MeasurementEntry.chronologicalOrder)
         return list to split.userNoteZone
     }
 
@@ -321,7 +329,7 @@ object ProfileMarkdown {
                         " fatG=${p.manualFatGrams.stripTrailingZeros().toPlainString()}" +
                         " formulaVer=${p.formulaVersion} -->"
                 )
-                val activeT = p.targetFor(p.activeDayType())
+                val activeT = p.targetFor(p.defaultDayType)
                 appendLine("- ${p.effectiveDate} 生效 · ${p.phase.label} · ${p.targetMode.label} · 默认 ${activeT.kcal.display(0)} kcal（新餐 ×${p.factorFor().display(2)}）")
             }
         }
@@ -332,11 +340,10 @@ object ProfileMarkdown {
 
     fun decodePlans(text: String): Pair<List<PlanEntry>, String> {
         val split = SplitBoundary.split(text)
-        val list = split.programZone.lines()
-            .mapNotNull { parseKvComment(it, "plan") }
+        val list = checkedRows(split, "plans-v1", "plan")
             .map { kv ->
                 PlanEntry(
-                    id = kv["id"] ?: UUID.randomUUID().toString(),
+                    id = kv["id"] ?: UUID.nameUUIDFromBytes(kv.toSortedMap().toString().toByteArray()).toString(),
                     effectiveDate = LocalDate.parse(requireNotNull(kv["effective"])),
                     createdAtEpochMs = kv["ts"]?.toLongOrNull() ?: 0L,
                     gender = kv["gender"]?.let(Gender::valueOf) ?: Gender.MALE,
@@ -347,7 +354,6 @@ object ProfileMarkdown {
                     hasLifting = kv["lift"]?.toBooleanStrictOrNull() ?: true,
                     trainingLevel = kv["level"]?.let(TrainingLevel::valueOf) ?: TrainingLevel.INTERMEDIATE,
                     weeklyCardioKcal = kv["cardio"]?.toBigDecimal() ?: BigDecimal.ZERO,
-                    defaultDayType = kv["defDayType"]?.let(DayType::valueOf) ?: DayType.TRAINING,
                     targetMode = kv["mode"]?.let(TargetMode::valueOf) ?: TargetMode.FORMULA_RECOMMENDED,
                     cuttingDeficitPercent = kv["cutDef"]?.toBigDecimal() ?: BigDecimal("20"),
                     bulkingSurplusPercent = kv["bulkSur"]?.toBigDecimal() ?: BigDecimal("5"),
@@ -366,7 +372,7 @@ object ProfileMarkdown {
                     formulaVersion = kv["formulaVer"] ?: "songsong-1.0",
                 )
             }
-            .distinctBy { it.id }
+            .distinctBy { it.revisionKey }
             .sortedWith(compareBy<PlanEntry> { it.effectiveDate }.thenBy { it.createdAtEpochMs })
         return list to split.userNoteZone
     }
@@ -393,7 +399,7 @@ object ProfileMarkdown {
 
     fun decodePreferences(text: String): Pair<UserPreferences, String> {
         val split = SplitBoundary.split(text)
-        val kv = split.programZone.lines().firstNotNullOfOrNull { parseKvComment(it, "prefs-v1") } ?: emptyMap()
+        val kv = requireNotNull(split.programZone.lines().firstNotNullOfOrNull { parseKvComment(it, "prefs-v1") })
         val prefs = UserPreferences(
             reminderEnabled = kv["reminder"]?.toBooleanStrictOrNull() ?: false,
             reminderDayOfWeek = kv["dayOfWeek"]?.toIntOrNull()?.coerceIn(1, 7) ?: 1,
@@ -421,8 +427,7 @@ object ProfileMarkdown {
     fun decodePrompt(text: String): Pair<String, String> {
         val split = SplitBoundary.split(text)
         val kv = split.programZone.lines().firstNotNullOfOrNull { parseKvComment(it, "prompt-v1") }
-        val prompt = kv?.get("prompt")?.let(::b64Decode)?.ifBlank { AiPromptDefaults.DEFAULT_PROMPT }
-            ?: AiPromptDefaults.DEFAULT_PROMPT
+        val prompt = b64Decode(requireNotNull(kv?.get("prompt"))).ifBlank { AiPromptDefaults.DEFAULT_PROMPT }
         return prompt to split.userNoteZone
     }
 }

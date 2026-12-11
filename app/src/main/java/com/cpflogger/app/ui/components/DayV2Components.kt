@@ -36,7 +36,7 @@ import java.time.LocalDate
 @Composable
 fun BeginnerOnboardingCard(
     onCopyPrompt: () -> Unit,
-    onQuickSetup: () -> Unit,
+    onQuickSetup: (() -> Unit)?,
     onOpenGuide: () -> Unit,
     onDismiss: () -> Unit,
 ) {
@@ -99,7 +99,7 @@ fun BeginnerOnboardingCard(
                         shape = CircleShape,
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
                     ) { Text("📋 一键复制防坑提示词") }
-                    FilledTonalButton(
+                    if (onQuickSetup != null) FilledTonalButton(
                         onClick = onQuickSetup,
                         shape = CircleShape,
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
@@ -223,14 +223,14 @@ fun MorandiMacroIslandPill(
             // Segment 1: Nutrient name + grams (deepest tone)
             Box(
                 modifier = Modifier
-                    .weight(1.15f)
+                    .weight(1.5f)
                     .fillMaxHeight()
                     .background(deepBg)
-                    .padding(horizontal = 10.dp, vertical = 6.dp),
+                    .padding(horizontal = 8.dp, vertical = 6.dp),
                 contentAlignment = Alignment.CenterStart,
             ) {
                 Text(
-                    text = "$symbol $label\n$gramsText",
+                    text = "$symbol $label $gramsText",
                     style = MaterialTheme.typography.labelMedium,
                     fontWeight = FontWeight.Bold,
                     color = deepFg,
@@ -283,8 +283,8 @@ private fun CompactPill(text: String, ink: Color, background: Color = ink.copy(a
 }
 
 @Composable
-private fun CompactPillRow(content: @Composable RowScope.() -> Unit) {
-    Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
+private fun CompactPillRow(modifier: Modifier = Modifier, content: @Composable RowScope.() -> Unit) {
+    Row(modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
         horizontalArrangement = Arrangement.spacedBy(5.dp),
         verticalAlignment = Alignment.CenterVertically, content = content)
 }
@@ -320,8 +320,8 @@ fun EnergyShareRow(macros: Macros, target: Target?, showShare: Boolean) {
 }
 
 @Composable
-fun ScoreRow(scores: Map<MealMetric, Int>, showNumber: Boolean = true) {
-    CompactPillRow {
+fun ScoreRow(scores: Map<MealMetric, Int>, modifier: Modifier = Modifier, showNumber: Boolean = true) {
+    CompactPillRow(modifier) {
         MealMetric.entries.forEach { metric ->
             val score = scores[metric]
             val band = score?.let(ScoreBand::of)
@@ -430,10 +430,6 @@ fun MealEntryCardV2(
 
             if (expanded) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                Text("原始  ${meal.raw.displaySlash()} g · ${meal.raw.kcal.display(0)} kcal",
-                    style = MaterialTheme.typography.bodyMedium)
-                Text("计入  ${meal.adjusted.displaySlash()} g · ${meal.adjusted.kcal.display(0)} kcal",
-                    style = MaterialTheme.typography.bodyMedium, fontWeight = FontWeight.SemiBold)
                 val ratio = meal.adjusted.ratio
                 val parts = ratio.removePrefix("≈").split(':')
                 Text(if (ratio.startsWith("≈")) "近似供能比" else "供能比",
@@ -456,7 +452,7 @@ fun MealEntryCardV2(
                         MorandiMacroIslandPill(
                             symbol = "${parts.getOrNull(idx) ?: "—"} ${NUTRIENT_SYMBOLS[idx]}",
                             label = name,
-                            gramsText = "${amount.display()}g",
+                            gramsText = amount.display(),
                             eatenPercent = percent(amount, day.total.grams[idx]),
                             quotaPercent = percent(amount, day.target?.quota?.get(idx)),
                             deepBg = seg1Bg,
@@ -469,10 +465,19 @@ fun MealEntryCardV2(
                     }
                 }
 
-                ScoreRow(meal.extras.scores)
                 var actionsOpen by rememberSaveable(meal.id.toString()) { mutableStateOf(false) }
-                TextButton(onClick = { actionsOpen = !actionsOpen }) {
-                    Text(if (actionsOpen) "收起餐次操作 ▴" else "餐次操作 ▾")
+                Row(
+                    modifier = Modifier.fillMaxWidth(),
+                    verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(4.dp),
+                ) {
+                    ScoreRow(meal.extras.scores, modifier = Modifier.weight(1f))
+                    TextButton(
+                        onClick = { actionsOpen = !actionsOpen },
+                        contentPadding = PaddingValues(horizontal = 6.dp),
+                    ) {
+                        Text(if (actionsOpen) "餐次操作 ▴" else "餐次操作 ▾", maxLines = 1)
+                    }
                 }
                 if (actionsOpen) {
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {

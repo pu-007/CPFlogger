@@ -12,6 +12,7 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import com.cpflogger.app.data.ImportConflictItem
 import com.cpflogger.app.domain.*
@@ -343,7 +344,6 @@ fun QuickSetupBottomSheet(
                         hasLifting = hasLifting,
                         trainingLevel = trainingLevel,
                         weeklyCardioKcal = cardio,
-                        defaultDayType = if (hasLifting) DayType.TRAINING else DayType.NO_LIFT_DAILY,
                         targetMode = TargetMode.FORMULA_RECOMMENDED,
                         cuttingFactor = if (phase == Phase.CUTTING) factor!! else (existingPlan?.cuttingFactor ?: BigDecimal("1.20")),
                         bulkingFactor = if (phase == Phase.BULKING) factor!! else (existingPlan?.bulkingFactor ?: BigDecimal("1.20")),
@@ -624,10 +624,17 @@ fun MealClockTimePickerDialog(
         title = {
             Row(
                 Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
+                horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalAlignment = Alignment.CenterVertically,
             ) {
-                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+                Text(
+                    text = title,
+                    modifier = Modifier.weight(1f),
+                    style = MaterialTheme.typography.titleMedium,
+                    fontWeight = FontWeight.Bold,
+                    maxLines = 2,
+                    overflow = TextOverflow.Ellipsis,
+                )
                 TextButton(onClick = { useKeyboardInput = !useKeyboardInput }) {
                     Text(if (useKeyboardInput) "🕐 时钟表盘" else "⌨️ 键盘输入")
                 }
@@ -715,7 +722,7 @@ fun EditDayTargetSheet(
     val computedResult: Result<Target>? = remember(kcal, useFormulaSplit, cVal, pVal, fVal, activePlan, day.dayType) {
         if (kcal == null) null
         else if (useFormulaSplit && activePlan != null) {
-            val dt = day.dayType ?: activePlan.activeDayType()
+            val dt = day.dayType ?: activePlan.defaultDayType
             val trainKcal = if (dt == DayType.TRAINING) kcal else activePlan.trainingTarget.kcal
             val restKcal = if (dt == DayType.REST) kcal else activePlan.restTarget.kcal
             SongSongFormulaEngine.splitDayQuotas(
@@ -779,7 +786,7 @@ fun EditDayTargetSheet(
                         label = { Text("手填供能比") },
                     )
                 }
-                val dt = day.dayType ?: activePlan.activeDayType()
+                val dt = day.dayType ?: activePlan.defaultDayType
                 val recTarget = activePlan.targetFor(dt)
                 TextButton(
                     onClick = {
@@ -825,7 +832,7 @@ fun EditDayTargetSheet(
             // Explicit Impact Boundary Explanation (Spec D3)
             val scopeNote = if (isToday) {
                 val pLabel = (day.phase ?: activePlan?.phase)?.label ?: "当前"
-                val dtLabel = (day.dayType ?: activePlan?.activeDayType())?.label ?: "日型"
+                val dtLabel = (day.dayType ?: activePlan?.defaultDayType)?.label ?: "日型"
                 "💡 保存后会更新今天，并作为今后「$pLabel · $dtLabel」的默认目标；以前的记录和其他日型目标保持不变。"
             } else {
                 "💡 只会修改 $dateLabel 这一天的记录，不会改动你现在的默认目标。"
@@ -1041,6 +1048,7 @@ fun ImportConflictDialog(
                     Column(Modifier.padding(10.dp)) {
                         Text("📱 当前手机里的版本", fontWeight = FontWeight.Bold)
                         Text("${conflict.localDay.meals.size} 餐 · ${conflict.localDay.total.kcal.display(0)} kcal")
+                        Text("${conflict.localDay.dayType?.label ?: "日型未设"} · 目标 ${conflict.localDay.target?.kcal?.display(0) ?: "—"} kcal · 系数 ×${conflict.localDay.factor.display(2)}")
                         Text("备注：${conflict.localDay.note.trim().take(60).ifBlank { "（无）" }}")
                     }
                 }
@@ -1052,6 +1060,7 @@ fun ImportConflictDialog(
                     Column(Modifier.padding(10.dp)) {
                         Text("📂 新导入文件夹的版本", fontWeight = FontWeight.Bold)
                         Text("${conflict.importedDay.meals.size} 餐 · ${conflict.importedDay.total.kcal.display(0)} kcal")
+                        Text("${conflict.importedDay.dayType?.label ?: "日型未设"} · 目标 ${conflict.importedDay.target?.kcal?.display(0) ?: "—"} kcal · 系数 ×${conflict.importedDay.factor.display(2)}")
                         Text("备注：${conflict.importedDay.note.trim().take(60).ifBlank { "（无）" }}")
                     }
                 }

@@ -44,28 +44,25 @@ class Journal(val root: File) {
     @Synchronized
     fun loadMeasurements(): List<MeasurementEntry> {
         if (!measurementsFile.exists()) return emptyList()
-        return runCatching { ProfileMarkdown.decodeMeasurements(AtomicFiles.readUtf8Strict(measurementsFile)).first }
-            .getOrElse { emptyList() }
+        return ProfileMarkdown.decodeMeasurements(AtomicFiles.readUtf8Strict(measurementsFile)).first
     }
 
     @Synchronized
     fun loadPlans(): List<PlanEntry> {
         if (!plansFile.exists()) return emptyList()
-        return runCatching { ProfileMarkdown.decodePlans(AtomicFiles.readUtf8Strict(plansFile)).first }
-            .getOrElse { emptyList() }
+        return ProfileMarkdown.decodePlans(AtomicFiles.readUtf8Strict(plansFile)).first
     }
 
     @Synchronized
     fun loadPreferences(): UserPreferences {
         if (!prefsFile.exists()) return UserPreferences()
-        return runCatching { ProfileMarkdown.decodePreferences(AtomicFiles.readUtf8Strict(prefsFile)).first }
-            .getOrElse { UserPreferences() }
+        return ProfileMarkdown.decodePreferences(AtomicFiles.readUtf8Strict(prefsFile)).first
     }
 
     @Synchronized
     fun savePreferences(prefs: UserPreferences) {
         val existingNote = if (prefsFile.exists()) {
-            runCatching { ProfileMarkdown.decodePreferences(AtomicFiles.readUtf8Strict(prefsFile)).second }.getOrDefault("")
+            ProfileMarkdown.decodePreferences(AtomicFiles.readUtf8Strict(prefsFile)).second
         } else ""
         AtomicFiles.writeAtomic(prefsFile, ProfileMarkdown.encodePreferences(prefs, existingNote))
     }
@@ -80,7 +77,7 @@ class Journal(val root: File) {
     @Synchronized
     fun savePrompt(promptText: String) {
         val existingNote = if (promptFile.exists()) {
-            runCatching { ProfileMarkdown.decodePrompt(AtomicFiles.readUtf8Strict(promptFile)).second }.getOrDefault("")
+            ProfileMarkdown.decodePrompt(AtomicFiles.readUtf8Strict(promptFile)).second
         } else ""
         AtomicFiles.writeAtomic(promptFile, ProfileMarkdown.encodePrompt(promptText, existingNote))
     }
@@ -122,26 +119,22 @@ class Journal(val root: File) {
         targetDate: LocalDate?,
     ): Day? {
         val existingPlansPair = if (plansFile.exists()) {
-            runCatching { ProfileMarkdown.decodePlans(AtomicFiles.readUtf8Strict(plansFile)) }
-                .getOrDefault(emptyList<PlanEntry>() to "")
+            ProfileMarkdown.decodePlans(AtomicFiles.readUtf8Strict(plansFile))
         } else emptyList<PlanEntry>() to ""
 
         val updatedPlans = existingPlansPair.first
-            .filterNot { it.id == plan.id } + plan
+            .filterNot { it.revisionKey == plan.revisionKey } + plan
 
         val writes = mutableListOf<Pair<File, String>>()
         writes += plansFile to ProfileMarkdown.encodePlans(updatedPlans, existingPlansPair.second)
 
-        var latestBody: BodyProfile = BodyProfile(plan.heightCm, plan.weightKg, plan.effectiveDate)
         if (measurement != null) {
             val existingMeasPair = if (measurementsFile.exists()) {
-                runCatching { ProfileMarkdown.decodeMeasurements(AtomicFiles.readUtf8Strict(measurementsFile)) }
-                    .getOrDefault(emptyList<MeasurementEntry>() to "")
+                ProfileMarkdown.decodeMeasurements(AtomicFiles.readUtf8Strict(measurementsFile))
             } else emptyList<MeasurementEntry>() to ""
             val updatedMeas = existingMeasPair.first
-                .filterNot { it.date == measurement.date } + measurement
+                .filterNot { it.id == measurement.id } + measurement
             writes += measurementsFile to ProfileMarkdown.encodeMeasurements(updatedMeas, existingMeasPair.second)
-            latestBody = measurement.toBodyProfile()
         }
 
         var updatedDay: Day? = null
@@ -152,14 +145,14 @@ class Journal(val root: File) {
             } else if (currentDay.dayType != null && currentDay.dayType != DayType.NO_LIFT_DAILY) {
                 currentDay.dayType
             } else {
-                plan.activeDayType()
+                plan.defaultDayType
             }
             val nextDay = currentDay.copy(
                 target = plan.targetFor(chosenDayType),
                 factor = plan.factorFor(plan.phase),
                 phase = plan.phase,
                 dayType = chosenDayType,
-                body = latestBody,
+                body = measurement?.toBodyProfile() ?: currentDay.body ?: BodyProfile(plan.heightCm, plan.weightKg, plan.effectiveDate),
                 formulaVersion = plan.formulaVersion,
                 isPersisted = true,
             )
@@ -177,13 +170,14 @@ class Journal(val root: File) {
         heightCm: BigDecimal,
         weightKg: BigDecimal,
     ): Pair<Day, WeightGoalSuggestion?> {
-        val entry = MeasurementEntry(date = today, heightCm = heightCm, weightKg = weightKg)
         val existingMeasPair = if (measurementsFile.exists()) {
-            runCatching { ProfileMarkdown.decodeMeasurements(AtomicFiles.readUtf8Strict(measurementsFile)) }
-                .getOrDefault(emptyList<MeasurementEntry>() to "")
+            ProfileMarkdown.decodeMeasurements(AtomicFiles.readUtf8Strict(measurementsFile))
         } else emptyList<MeasurementEntry>() to ""
 
-        val updatedMeas = existingMeasPair.first.filterNot { it.date == today } + entry
+        val lastTime = existingMeasPair.first.lastOrNull { it.date == today }?.createdAtEpochMs ?: 0L
+        val entry = MeasurementEntry(date = today, heightCm = heightCm, weightKg = weightKg,
+            createdAtEpochMs = maxOf(System.currentTimeMillis(), lastTime + 1))
+        val updatedMeas = existingMeasPair.first + entry
         val currentDay = load(today)
         val nextDay = currentDay.copy(
             body = entry.toBodyProfile(),
@@ -197,7 +191,7 @@ class Journal(val root: File) {
             ),
         )
         val activePlan = EffectivePlanResolver.planEffectiveOn(loadPlans(), today)
-        val suggestion = EffectivePlanResolver.evaluateWeightUpdate(today, heightCm, weightKg, activePlan)
+        val suggestion = EffectivePlanResolver.evaluateWeightUpdate(today, heightCm, weightKg, activePlan, currentDay.dayType)
         return nextDay to suggestion
     }
 
@@ -253,7 +247,7 @@ class Journal(val root: File) {
         val clean = refRelativePath.removePrefix("/")
         val file = File(root, "reference/$clean")
         if (!file.exists()) return ""
-        return runCatching { ReferenceMarkdown.note(AtomicFiles.readUtf8Strict(file)) }.getOrDefault("")
+        return ReferenceMarkdown.note(AtomicFiles.readUtf8Strict(file))
     }
 
     @Synchronized
@@ -275,9 +269,7 @@ class Journal(val root: File) {
                 .sortedBy { it.absolutePath }
                 .forEach { file ->
                     val rel = file.relativeTo(root).invariantSeparatorsPath
-                    runCatching { AtomicFiles.readUtf8Strict(file) }.getOrNull()?.let { content ->
-                        result[rel] = content
-                    }
+                    result[rel] = AtomicFiles.readUtf8Strict(file)
                 }
         }
         return result
@@ -290,96 +282,98 @@ class Journal(val root: File) {
         val conflicts = mutableListOf<ImportConflictItem>()
         val tamperedDates = mutableListOf<LocalDate>()
 
+        val writes = linkedMapOf<File, String>()
+        fun mergeNote(local: String, incoming: String): String = when {
+            local.isEmpty() -> incoming
+            incoming.isEmpty() || local == incoming || local.endsWith("\n" + incoming) -> local
+            else -> local + "\n" + incoming
+        }
+
         files["profile/measurements.md"]?.let { text ->
-            runCatching { ProfileMarkdown.decodeMeasurements(text) }.getOrNull()?.let { (incList, incNote) ->
-                val curList = loadMeasurements()
-                val merged = (curList + incList).distinctBy { "${it.date}_${it.weightKg.stripTrailingZeros()}" }
-                    .sortedBy { it.date }
-                importedMeasCount = incList.size
-                AtomicFiles.writeAtomic(measurementsFile, ProfileMarkdown.encodeMeasurements(merged, incNote))
-            }
+            val (incoming, note) = ProfileMarkdown.decodeMeasurements(text)
+            val (local, originalNote) = if (measurementsFile.exists()) {
+                ProfileMarkdown.decodeMeasurements(AtomicFiles.readUtf8Strict(measurementsFile))
+            } else emptyList<MeasurementEntry>() to ""
+            val merged = (local + incoming).distinctBy { it.id }
+            importedMeasCount = merged.size - local.size
+            writes[measurementsFile] = ProfileMarkdown.encodeMeasurements(merged, mergeNote(originalNote, note))
         }
-
         files["profile/plans.md"]?.let { text ->
-            runCatching { ProfileMarkdown.decodePlans(text) }.getOrNull()?.let { (incPlans, incNote) ->
-                val curPlans = loadPlans()
-                val merged = (curPlans + incPlans).distinctBy { it.id }
-                AtomicFiles.writeAtomic(plansFile, ProfileMarkdown.encodePlans(merged, incNote))
-            }
+            val (incoming, note) = ProfileMarkdown.decodePlans(text)
+            val (local, originalNote) = if (plansFile.exists()) {
+                ProfileMarkdown.decodePlans(AtomicFiles.readUtf8Strict(plansFile))
+            } else emptyList<PlanEntry>() to ""
+            val merged = (local + incoming).distinctBy { it.revisionKey }
+            writes[plansFile] = ProfileMarkdown.encodePlans(merged, mergeNote(originalNote, note))
         }
-
         files["settings/preferences.md"]?.let { text ->
-            runCatching { ProfileMarkdown.decodePreferences(text) }.getOrNull()?.let { (prefs, note) ->
-                AtomicFiles.writeAtomic(prefsFile, ProfileMarkdown.encodePreferences(prefs, note))
-            }
+            ProfileMarkdown.decodePreferences(text)
+            writes[prefsFile] = text
         }
-
         files["settings/ai-prompt.md"]?.let { text ->
-            runCatching { ProfileMarkdown.decodePrompt(text) }.getOrNull()?.let { (prompt, note) ->
-                AtomicFiles.writeAtomic(promptFile, ProfileMarkdown.encodePrompt(prompt, note))
-            }
+            ProfileMarkdown.decodePrompt(text)
+            writes[promptFile] = text
         }
 
-        files.filterKeys { it.startsWith("reference/") && it.endsWith(".md") }.forEach { (rel, content) ->
-            val target = File(root, rel)
-            if (!target.exists()) {
-                AtomicFiles.writeAtomic(target, content)
+        for ((path, content) in files) {
+            require(path.split('/').none { it in setOf("", "..", ".") }) { "备份路径无效" }
+            if (!path.endsWith(".md")) continue
+            val target = File(root, path)
+            if (path.startsWith("reference/") || (path.startsWith("journal/") && ".conflict" in path)) {
+                if (!target.exists()) writes[target] = content
+                else if (AtomicFiles.readUtf8Strict(target) != content) {
+                    writes[conflictFile(target, content)] = content
+                }
+                continue
             }
-        }
-
-        files.filterKeys { it.startsWith("journal/") && it.endsWith(".md") && !it.contains(".conflict") }
-            .forEach { (_, text) ->
-                val decoded = runCatching { DayMarkdown.decodeWithCheck(text) }.getOrNull()
-                if (decoded != null) {
-                    val incDay = decoded.day
-                    if (!decoded.checksumMatches) {
-                        tamperedDates += incDay.date
-                    }
-                    val localFile = dayFile(incDay.date)
-                    if (!localFile.exists()) {
-                        AtomicFiles.writeAtomic(localFile, DayMarkdown.encode(incDay))
+            if (!path.startsWith("journal/")) continue
+            val decoded = runCatching { DayMarkdown.decodeWithCheck(content) }.getOrNull()
+            if (decoded == null) {
+                // Keep the entire source when its fields cannot be decoded.
+                val date = LocalDate.parse(target.nameWithoutExtension)
+                tamperedDates += date
+                writes[conflictFile(dayFile(date), content)] = content
+                val recoveredNote = SplitBoundary.splitOrNull(content)?.userNoteZone
+                if (!recoveredNote.isNullOrEmpty()) {
+                    val current = load(date)
+                    val note = mergeNote(current.note, recoveredNote)
+                    if (note != current.note) {
+                        writes[dayFile(date)] = DayMarkdown.encode(current.copy(note = note))
                         importedDaysCount++
-                    } else {
-                        val localDay = runCatching { readDayFile(localFile) }.getOrNull()
-                        if (localDay != null) {
-                            val sameMeals = localDay.meals == incDay.meals
-                            val sameNote = localDay.note == incDay.note
-                            if (!sameMeals || !sameNote) {
-                                // Merge distinct meals by UUID if note wasn't divergently edited; otherwise surface conflict choice
-                                val bothNotesEdited = localDay.note.isNotBlank() && incDay.note.isNotBlank() && localDay.note != incDay.note
-                                val conflictingMealRevision = localDay.meals.any { lm ->
-                                    incDay.meals.any { im -> im.id == lm.id && (im != lm) }
-                                }
-                                if (bothNotesEdited || conflictingMealRevision) {
-                                    conflicts += ImportConflictItem(incDay.date, localDay, incDay)
-                                } else {
-                                    val mergedMeals = (localDay.meals + incDay.meals).distinctBy { it.id }
-                                        .sortedWith(compareBy<Meal> { it.time }.thenBy { it.id.toString() })
-                                    val mergedNote = if (localDay.note.isNotBlank()) localDay.note else incDay.note
-                                    val mergedDay = localDay.copy(meals = mergedMeals, note = mergedNote, isPersisted = true)
-                                    AtomicFiles.writeAtomic(localFile, DayMarkdown.encode(mergedDay))
-                                    importedDaysCount++
-                                }
-                            }
-                        }
-                    }
-                } else {
-                    // Unrecognized program zone: preserve user note below --- if possible
-                    val split = SplitBoundary.splitOrNull(text)
-                    val dateMatch = Regex("(\\d{4}-\\d{2}-\\d{2})").find(text)?.value?.let {
-                        runCatching { LocalDate.parse(it) }.getOrNull()
-                    }
-                    if (split != null && dateMatch != null) {
-                        tamperedDates += dateMatch
-                        val base = load(dateMatch)
-                        val recovered = base.copy(
-                            note = if (base.note.isBlank()) split.userNoteZone else base.note + "\n" + split.userNoteZone,
-                            isPersisted = true,
-                        )
-                        AtomicFiles.writeAtomic(dayFile(dateMatch), DayMarkdown.encode(recovered))
                     }
                 }
+                continue
             }
+            val incoming = decoded.day
+            require(target == dayFile(incoming.date)) { "备份日期与文件路径不符" }
+            if (!decoded.checksumMatches) tamperedDates += incoming.date
+            if (!target.exists()) {
+                writes[target] = DayMarkdown.encode(incoming)
+                importedDaysCount++
+                continue
+            }
+
+            val local = readDayFile(target)
+            if (local == incoming) continue
+            val localHeader = local.copy(meals = emptyList(), note = "")
+            val incomingHeader = incoming.copy(meals = emptyList(), note = "")
+            val differingNotes = local.note.isNotBlank() && incoming.note.isNotBlank() && local.note != incoming.note
+            val localMeals = local.meals.associateBy { it.id }
+            val differingMeals = incoming.meals.any { meal -> localMeals[meal.id]?.let { it != meal } == true }
+            if (localHeader != incomingHeader || differingNotes || differingMeals) {
+                conflicts += ImportConflictItem(incoming.date, local, incoming)
+                writes[conflictFile(target, content)] = content
+            } else {
+                val meals = (local.meals + incoming.meals).distinctBy { it.id }
+                    .sortedWith(compareBy<Meal> { it.time }.thenBy { it.id.toString() })
+                val merged = local.copy(meals = meals, note = local.note.ifBlank { incoming.note })
+                if (merged != local) {
+                    writes[target] = DayMarkdown.encode(merged)
+                    importedDaysCount++
+                }
+            }
+        }
+        AtomicFiles.commitBatch(root, writes.toList())
 
         return ImportSummary(
             importedDays = importedDaysCount,
@@ -389,12 +383,15 @@ class Journal(val root: File) {
         )
     }
 
+    private fun conflictFile(file: File, contents: String) =
+        File(file.parentFile, "${file.nameWithoutExtension}.conflict-${java.util.UUID.nameUUIDFromBytes(contents.toByteArray())}.md")
+
     @Synchronized
     fun resolveConflict(conflict: ImportConflictItem, useImported: Boolean) {
         val chosen = if (useImported) conflict.importedDay else conflict.localDay
         val backup = if (useImported) conflict.localDay else conflict.importedDay
         val mainFile = dayFile(conflict.date)
-        val backupFile = File(mainFile.parentFile, "${conflict.date}.conflict-backup.md")
+        val backupFile = conflictFile(mainFile, DayMarkdown.encode(backup))
         AtomicFiles.commitBatch(
             root,
             listOf(

@@ -41,7 +41,7 @@ object SafBackupHelper {
             val targetDoc = dir.findFile(fileName)
                 ?: dir.createFile("text/markdown", fileName)
                 ?: throw IllegalStateException("无法写入文件 $fileName")
-            context.contentResolver.openOutputStream(targetDoc.uri, "wt")?.use { out ->
+            requireNotNull(context.contentResolver.openOutputStream(targetDoc.uri, "wt")) { "无法写入 $fileName" }.use { out ->
                 out.write(content.toByteArray(Charsets.UTF_8))
                 out.flush()
             }
@@ -63,7 +63,7 @@ object SafBackupHelper {
                 if (child.isDirectory) {
                     walk(child, nextPath)
                 } else if (name.endsWith(".md", ignoreCase = true)) {
-                    context.contentResolver.openInputStream(child.uri)?.bufferedReader(Charsets.UTF_8)?.use {
+                    requireNotNull(context.contentResolver.openInputStream(child.uri)) { "无法读取 $nextPath" }.bufferedReader(Charsets.UTF_8).use {
                         map[nextPath] = it.readText()
                     }
                 }

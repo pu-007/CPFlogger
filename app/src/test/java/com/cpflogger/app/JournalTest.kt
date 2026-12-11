@@ -147,18 +147,18 @@ class JournalTest {
             createdAtEpochMs = 1000L,
             heightCm = BigDecimal("170"),
             weightKg = BigDecimal("70"),
-            trainingTarget = Target.fromRatio(BigDecimal("2000"), Macros(BigDecimal("5"), BigDecimal("3"), BigDecimal("2"))),
-            restTarget = out1.restTarget,
+            restTarget = Target.fromRatio(BigDecimal("2000"), Macros(BigDecimal("5"), BigDecimal("3"), BigDecimal("2"))),
+            trainingTarget = out1.trainingTarget,
             noLiftTarget = out1.noLiftTarget,
         )
         journal.savePlanAndApplyToDate(planMon, MeasurementEntry(date = mon, heightCm = BigDecimal("170"), weightKg = BigDecimal("70")), mon)
 
-        // Thursday changes default training target to 1800 kcal
+        // Thursday changes default rest target to 1800 kcal
         val planThu = planMon.copy(
             id = UUID.randomUUID().toString(),
             effectiveDate = thu,
             createdAtEpochMs = 2000L,
-            trainingTarget = Target.fromRatio(BigDecimal("1800"), Macros(BigDecimal("5"), BigDecimal("3"), BigDecimal("2"))),
+            restTarget = Target.fromRatio(BigDecimal("1800"), Macros(BigDecimal("5"), BigDecimal("3"), BigDecimal("2"))),
         )
         journal.savePlanAndApplyToDate(planThu, null, thu)
 
@@ -175,7 +175,7 @@ class JournalTest {
         val formulaPlan = planThu.copy(
             id = UUID.randomUUID().toString(),
             targetMode = TargetMode.FORMULA_RECOMMENDED,
-            trainingTarget = out1.trainingTarget,
+            restTarget = out1.restTarget,
         )
         journal.savePlanAndApplyToDate(formulaPlan, null, thu)
         val beforeTargetKcal = journal.load(thu).target!!.kcal.display(0)
@@ -183,6 +183,85 @@ class JournalTest {
         assertEquals("65", dayAfterMeasure.body?.weightKg?.display(0))
         assertEquals(beforeTargetKcal, dayAfterMeasure.target!!.kcal.display(0))
         assertNotNull(suggestion)
+    }
+
+    @Test
+    fun restDayDefaultAppliesToOlderPlansAndTrainingIsLocalToOneDate() {
+        val journal = Journal(folder.root)
+        val shares = parseMeal("5/3/2")!!.raw
+        val training = Target.fromRatio(2200.toBigDecimal(), shares)
+        val rest = Target.fromRatio(1800.toBigDecimal(), shares)
+        val plan = PlanEntry(effectiveDate = date, trainingTarget = training, restTarget = rest, noLiftTarget = rest)
+        val oldPlans = ProfileMarkdown.encodePlans(listOf(plan)).replace("defDayType=REST", "defDayType=TRAINING")
+        journal.importMarkdownMap(mapOf("profile/plans.md" to oldPlans))
+
+        assertEquals(DayType.REST, journal.load(date).dayType)
+        assertEquals(rest.kcal, journal.load(date).target?.kcal)
+        journal.update(date) { it.copy(dayType = DayType.TRAINING, target = training) }
+        val reopened = Journal(folder.root)
+        assertEquals(DayType.TRAINING, reopened.load(date).dayType)
+        assertEquals(training.kcal, reopened.load(date).target?.kcal)
+        val tomorrow = reopened.load(date.plusDays(1))
+        assertEquals(DayType.REST, tomorrow.dayType)
+        assertEquals(rest.kcal, tomorrow.target?.kcal)
+        assertEquals(DayType.NO_LIFT_DAILY, plan.copy(hasLifting = false).defaultDayType)
+    }
+
+    @Test
+    fun sameDayChangesAndLegacyRevisionsSurviveRestoreAndRetry() {
+        val journal = Journal(folder.root)
+        val target = Target.fromRatio(1800.toBigDecimal(), parseMeal("5/3/2")!!.raw)
+        val plan = PlanEntry(effectiveDate = date.minusDays(1), createdAtEpochMs = 1000,
+            trainingTarget = target, restTarget = target, noLiftTarget = target)
+        val reading = MeasurementEntry(date = date, heightCm = 170.toBigDecimal(), weightKg = 68.toBigDecimal(), createdAtEpochMs = 1)
+        val oldReadings = ProfileMarkdown.encodeMeasurements(listOf(reading), "旧备注").replace(" ts=1 ", " ")
+        journal.importMarkdownMap(mapOf("profile/measurements.md" to oldReadings))
+        assertEquals(0L, journal.loadMeasurements().single().createdAtEpochMs)
+        journal.savePlanAndApplyToDate(plan, null, plan.effectiveDate)
+        journal.recordMeasurement(date, 171.toBigDecimal(), 68.toBigDecimal())
+        journal.recordMeasurement(date, 172.toBigDecimal(), 68.toBigDecimal())
+        val revision = plan.copy(effectiveDate = date, createdAtEpochMs = 2000, age = 27)
+        journal.savePlanAndApplyToDate(revision, null, date)
+        journal.savePlanAndApplyToDate(revision, null, date)
+        assertEquals(172.toBigDecimal(), journal.load(date).body?.heightCm)
+        assertEquals(172.toBigDecimal(), journal.load(date.plusDays(1)).body?.heightCm)
+        val restored = Journal(folder.newFolder("restore"))
+        repeat(2) { restored.importMarkdownMap(journal.exportAllMarkdownFiles()) }
+        assertEquals(listOf("170", "171", "172"), restored.loadMeasurements().map { it.heightCm.display() })
+        assertEquals(listOf(26, 27), restored.loadPlans().map { it.age })
+        assertEquals(26, EffectivePlanResolver.planEffectiveOn(restored.loadPlans(), date.minusDays(1))?.age)
+        assertEquals(27, EffectivePlanResolver.planEffectiveOn(restored.loadPlans(), date)?.age)
+        assertTrue(restored.exportAllMarkdownFiles().getValue("profile/measurements.md").endsWith("旧备注"))
+    }
+
+    @Test
+    fun damagedProfileAndPartialBackupCannotOverwriteExistingData() {
+        val journal = Journal(folder.root)
+        val file = File(folder.root, "profile/measurements.md")
+        file.parentFile!!.mkdirs()
+        val broken = "<!-- cpf:measurements-v1 count=1 -->\n---\n保留记录"
+        file.writeText(broken)
+        assertTrue(runCatching { journal.recordMeasurement(date, 170.toBigDecimal(), 68.toBigDecimal()) }.isFailure)
+        assertEquals(broken, file.readText())
+        val other = Journal(folder.newFolder("partial"))
+        val invalidBackup = mapOf("profile/measurements.md" to ProfileMarkdown.encodeMeasurements(emptyList()),
+            "profile/plans.md" to "缺少元数据\n---\n")
+        assertTrue(runCatching { other.importMarkdownMap(invalidBackup) }.isFailure)
+        assertTrue(other.exportAllMarkdownFiles().isEmpty())
+    }
+
+    @Test
+    fun dayTypeOnlyConflictKeepsBothSnapshots() {
+        val journal = Journal(folder.root)
+        val local = journal.update(date) { it.copy(dayType = DayType.REST) }
+        val imported = local.copy(dayType = DayType.TRAINING)
+        val backup = mapOf("journal/2026/12/$date.md" to DayMarkdown.encode(imported))
+        val conflict = journal.importMarkdownMap(backup).conflicts.single()
+        assertEquals(DayType.REST, journal.load(date).dayType)
+        journal.resolveConflict(conflict, true)
+        assertEquals(DayType.TRAINING, journal.load(date).dayType)
+        assertTrue(journal.exportAllMarkdownFiles().filterKeys { ".conflict-" in it }.values
+            .any { DayMarkdown.decode(it).dayType == DayType.REST })
     }
 
     @Test

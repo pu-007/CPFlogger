@@ -24,6 +24,8 @@ import com.cpflogger.app.ui.theme.LocalCpfColors
 import java.math.BigDecimal
 import java.math.RoundingMode.HALF_UP
 import java.time.DayOfWeek
+import java.time.Instant
+import java.time.ZoneId
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
@@ -34,13 +36,13 @@ fun StatsScreen(
     day: Day?,
     summaries: List<DaySummary>,
     measurements: List<MeasurementEntry>,
+    plans: List<PlanEntry>,
     onSelectDate: (LocalDate) -> Unit,
 ) {
     var tab by rememberSaveable { mutableIntStateOf(0) } // 0: 日统计, 1: 周趋势, 2: 月趋势与热力图
     var currentMonthStr by rememberSaveable { mutableStateOf(YearMonth.now().toString()) }
     val currentMonth = remember(currentMonthStr) { YearMonth.parse(currentMonthStr) }
     val summaryMap = remember(summaries) { summaries.associateBy { it.date } }
-    val ext = LocalCpfColors.current
 
     Column(
         Modifier
@@ -106,152 +108,123 @@ fun StatsScreen(
             }
         }
 
-        // Body weight & BMI dual-curve card (height stays implicit via BMI; height change is reflected directly in BMI!)
-        BodyWeightAndBmiTrendCard(
-            measurements = measurements,
-            latestBody = day?.body ?: measurements.maxByOrNull { it.date }?.toBodyProfile(),
-        )
+        BodyHistoryCard(measurements)
+        ProfileHistoryCard(plans)
         Spacer(Modifier.height(24.dp))
     }
 }
 
+private val historyTimeFormat = DateTimeFormatter.ofPattern("HH:mm:ss")
+
+private fun historyDate(date: LocalDate, timestamp: Long): String {
+    if (timestamp == 0L) return date.toString()
+    val recorded = Instant.ofEpochMilli(timestamp).atZone(ZoneId.systemDefault())
+    val time = recorded.format(historyTimeFormat)
+    return if (recorded.toLocalDate() == date) "$date · $time"
+    else "$date（记录于 ${recorded.toLocalDate()} $time）"
+}
+
 @Composable
-private fun BodyWeightAndBmiTrendCard(
-    measurements: List<MeasurementEntry>,
-    latestBody: BodyProfile?,
-) {
-    val ext = LocalCpfColors.current
-    val primary = MaterialTheme.colorScheme.primary
-    val sortedAsc = remember(measurements) { measurements.sortedBy { it.date } }
-    val dateFmt = remember { DateTimeFormatter.ofPattern("M/d") }
+private fun HistoryChart(values: List<BigDecimal>, unit: String, firstDate: LocalDate, lastDate: LocalDate) {
+    val color = MaterialTheme.colorScheme.primary
+    val low = values.min()
+    val high = values.max()
+    val span = (high - low).toFloat()
+    Text("范围 ${low.display()} – ${high.display()} $unit · 共 ${values.size} 次", style = MaterialTheme.typography.labelMedium)
+    Canvas(Modifier.fillMaxWidth().height(86.dp)) {
+        val pad = 5.dp.toPx()
+        fun point(i: Int): Offset {
+            val x = if (values.size == 1) size.width / 2 else pad + (size.width - 2 * pad) * i / values.lastIndex
+            val y = if (span == 0f) size.height / 2 else pad + (size.height - 2 * pad) * (high - values[i]).toFloat() / span
+            return Offset(x, y)
+        }
+        values.indices.forEach { i ->
+            val current = point(i)
+            if (i > 0) drawLine(color, point(i - 1), current, strokeWidth = 2.dp.toPx())
+            drawCircle(color, 3.dp.toPx(), current)
+        }
+    }
+    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        Text(firstDate.toString(), style = MaterialTheme.typography.labelSmall)
+        Text(lastDate.toString(), style = MaterialTheme.typography.labelSmall)
+    }
+}
 
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(20.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("实测体重 & BMI 趋势", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
-                if (latestBody != null) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.primaryContainer,
-                        shape = CircleShape,
-                    ) {
-                        Text(
-                            text = "${latestBody.heightCm.display()}cm · BMI ${latestBody.bmi.display()}",
-                            style = MaterialTheme.typography.labelMedium,
-                            fontWeight = FontWeight.Bold,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.padding(horizontal = 10.dp, vertical = 4.dp),
-                        )
-                    }
-                }
-            }
-
-            if (latestBody != null) {
-                Text(
-                    text = "最新实测（${latestBody.measuredOn}）：体重 ${latestBody.weightKg.display()} kg · 身高 ${latestBody.heightCm.display()} cm · BMI ${latestBody.bmi.display()}（${latestBody.bmiRangeLabel}）",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                    text = "💡 身高变化自动折算进 BMI 曲线（不单列冗余身高轴）。松松建议减脂至男 BMI 22–23 / 女 20–21 转增肌。",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-
-            if (sortedAsc.isEmpty()) {
-                Text(
-                    text = "还没有实测体重记录，在今日页顶部点击「身高·体重·BMI」胶囊即可 5 秒记录。",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
+@Composable
+private fun BodyHistoryCard(measurements: List<MeasurementEntry>) {
+    var metric by rememberSaveable { mutableIntStateOf(0) }
+    var limit by rememberSaveable { mutableIntStateOf(8) }
+    val latest = measurements.lastOrNull()
+    OutlinedCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("身高、体重与 BMI", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            if (latest == null) {
+                Text("在日记顶部点身高体重，即可添加第一条实测记录。")
                 return@Column
             }
-
-            // Dual-axis Canvas curve: Solid Green = Weight (kg), Dashed Blue = BMI
-            if (sortedAsc.size >= 2) {
-                val recentPoints = remember(sortedAsc) { sortedAsc.takeLast(12) }
-                val weights = remember(recentPoints) { recentPoints.map { it.weightKg.toFloat() } }
-                val bmis = remember(recentPoints) { recentPoints.map { it.toBodyProfile().bmi.toFloat() } }
-                val minW = (weights.minOrNull() ?: 60f) - 1.5f
-                val maxW = (weights.maxOrNull() ?: 70f) + 1.5f
-                val minBmi = (bmis.minOrNull() ?: 18f) - 0.8f
-                val maxBmi = (bmis.maxOrNull() ?: 26f) + 0.8f
-
-                Row(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    LegendDot(primary, "● 实线：体重 (kg)")
-                    LegendDot(ext.protein, "--- 虚线：BMI（含身高折算）")
-                }
-
-                Canvas(
-                    modifier = Modifier
-                        .fillMaxWidth()
-                        .height(120.dp)
-                ) {
-                    val n = recentPoints.size
-                    val padX = 16.dp.toPx()
-                    val padY = 12.dp.toPx()
-                    val usableW = (size.width - padX * 2).coerceAtLeast(1f)
-                    val usableH = (size.height - padY * 2).coerceAtLeast(1f)
-                    fun xAt(i: Int) = padX + usableW * i / (n - 1).toFloat()
-                    fun yW(v: Float) = padY + usableH * (1f - ((v - minW) / (maxW - minW).coerceAtLeast(0.5f)).coerceIn(0f, 1f))
-                    fun yB(v: Float) = padY + usableH * (1f - ((v - minBmi) / (maxBmi - minBmi).coerceAtLeast(0.5f)).coerceIn(0f, 1f))
-
-                    val dash = PathEffect.dashPathEffect(floatArrayOf(10f, 7f), 0f)
-                    for (i in 0 until n - 1) {
-                        drawLine(
-                            color = ext.protein,
-                            start = Offset(xAt(i), yB(bmis[i])),
-                            end = Offset(xAt(i + 1), yB(bmis[i + 1])),
-                            strokeWidth = 2.2.dp.toPx(),
-                            pathEffect = dash,
-                        )
-                        drawLine(
-                            color = primary,
-                            start = Offset(xAt(i), yW(weights[i])),
-                            end = Offset(xAt(i + 1), yW(weights[i + 1])),
-                            strokeWidth = 2.8.dp.toPx(),
-                            cap = StrokeCap.Round,
-                        )
-                    }
-                    for (i in 0 until n) {
-                        drawCircle(ext.protein, radius = 3.5.dp.toPx(), center = Offset(xAt(i), yB(bmis[i])))
-                        drawCircle(primary, radius = 4.5.dp.toPx(), center = Offset(xAt(i), yW(weights[i])))
-                    }
-                }
-
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text(recentPoints.first().date.format(dateFmt), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text("共 ${sortedAsc.size} 次真实上秤记录", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    Text(recentPoints.last().date.format(dateFmt), style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            Text("最新实测 · ${latest.heightCm.display()} cm · ${latest.weightKg.display()} kg · BMI ${latest.toBodyProfile().bmi.display()}")
+            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                listOf("体重", "身高", "BMI").forEachIndexed { index, label ->
+                    FilterChip(selected = metric == index, onClick = { metric = index }, label = { Text(label) })
                 }
             }
+            val values = remember(measurements, metric) {
+                measurements.map { when (metric) {
+                    0 -> it.weightKg
+                    1 -> it.heightCm
+                    else -> it.toBodyProfile().bmi
+                } }
+            }
+            HistoryChart(values, listOf("kg", "cm", "")[metric], measurements.first().date, latest.date)
+            HorizontalDivider()
+            measurements.asReversed().take(limit).forEach { m ->
+                Text(historyDate(m.date, m.createdAtEpochMs), style = MaterialTheme.typography.labelMedium)
+                Text("${m.heightCm.display()} cm · ${m.weightKg.display()} kg · BMI ${m.toBodyProfile().bmi.display()}")
+            }
+            if (limit < measurements.size) TextButton(onClick = { limit += 8 }) { Text("查看更多实测记录") }
+        }
+    }
+}
 
-            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-            sortedAsc.asReversed().take(8).forEach { m ->
-                val p = m.toBodyProfile()
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(m.date.toString(), style = MaterialTheme.typography.bodyMedium)
-                    Text(
-                        text = "${m.weightKg.display()} kg · BMI ${p.bmi.display()}（${p.bmiRangeLabel.substringBefore(' ')}）",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.SemiBold,
-                        color = primary,
-                    )
+@Composable
+private fun ProfileHistoryCard(plans: List<PlanEntry>) {
+    var limit by rememberSaveable { mutableIntStateOf(5) }
+    var expandedId by rememberSaveable { mutableStateOf("") }
+    OutlinedCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
+        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text("饮食档案历史", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
+            if (plans.isEmpty()) {
+                Text("保存身体资料与饮食目标后，可在这里查看历次设置。")
+                return@Column
+            }
+            Text("各次设置的默认日热量目标", style = MaterialTheme.typography.bodyMedium)
+            val values = remember(plans) { plans.map { it.targetFor(it.defaultDayType).kcal } }
+            HistoryChart(values, "kcal", plans.first().effectiveDate, plans.last().effectiveDate)
+            plans.asReversed().take(limit).forEach { p ->
+                val key = "${p.id}/${p.createdAtEpochMs}"
+                HorizontalDivider()
+                TextButton(onClick = { expandedId = if (expandedId == key) "" else key }) {
+                    Text("${historyDate(p.effectiveDate, p.createdAtEpochMs)} · ${p.phase.label} ${if (key == expandedId) "▴" else "▾"}")
+                }
+                if (expandedId == key) {
+                    Text("${p.gender.label} · ${p.age} 岁 · ${p.heightCm.display()} cm · ${p.weightKg.display()} kg")
+                    val lifting = if (p.hasLifting) "有力训 · ${p.trainingLevel.label}" else "无力训"
+                    Text("$lifting · 每周有氧 ${p.weeklyCardioKcal.display()} kcal")
+                    Text("${p.targetMode.label} · 减脂缺口 %${p.cuttingDeficitPercent.display()} · 增肌盈余 %${p.bulkingSurplusPercent.display()}")
+                    Text("估餐系数 · 减脂 ×${p.cuttingFactor.display(2)} · 增肌 ×${p.bulkingFactor.display(2)}")
+                    val types = if (p.hasLifting) listOf(DayType.REST, DayType.TRAINING) else listOf(DayType.NO_LIFT_DAILY)
+                    types.forEach { type ->
+                        val t = p.targetFor(type)
+                        Text("${type.label} · ${t.kcal.display(0)} kcal · 碳/蛋/脂 ${t.quotas.displaySlash()} g")
+                    }
+                    when (p.targetMode) {
+                        TargetMode.MANUAL_RATIO -> Text("手设供能比 ${p.manualRatioShares.displaySlash()}")
+                        TargetMode.MANUAL_PER_KG -> Text("每公斤碳水 力训 ${p.carbsPerKgTraining.display()} / 休息 ${p.carbsPerKgRest.display()} · 蛋白质 ${p.proteinPerKg.display()} · 固定脂肪 ${p.manualFatGrams.display()} g")
+                        TargetMode.FORMULA_RECOMMENDED -> Text("公式版本 ${p.formulaVersion}")
+                    }
                 }
             }
+            if (limit < plans.size) TextButton(onClick = { limit += 5 }) { Text("查看更多档案") }
         }
     }
 }

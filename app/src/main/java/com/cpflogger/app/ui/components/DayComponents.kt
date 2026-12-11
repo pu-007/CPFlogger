@@ -31,7 +31,8 @@ import java.time.format.DateTimeFormatter
 fun QuickSetupRedBanner(
     hasSetup: Boolean,
     body: BodyProfile?,
-    onQuickSetupClick: () -> Unit,
+    onPrimaryClick: () -> Unit,
+    onOpenSettings: () -> Unit,
     onBodyPillClick: () -> Unit,
 ) {
     val ext = LocalCpfColors.current
@@ -42,7 +43,7 @@ fun QuickSetupRedBanner(
     ) {
         // Prominent Red Quick-Setup Capsule Button requested by user!
         Surface(
-            onClick = onQuickSetupClick,
+            onClick = onPrimaryClick,
             color = ext.quickSetupRed,
             contentColor = ext.onQuickSetupRed,
             shape = CircleShape,
@@ -55,7 +56,7 @@ fun QuickSetupRedBanner(
                 horizontalArrangement = Arrangement.spacedBy(6.dp),
             ) {
                 Text(
-                    text = if (!hasSetup) "⚡ 一键设置身体与饮食目标" else "⚡ 一键重设全部数据",
+                    text = if (!hasSetup) "⚡ 一键设置身体与饮食目标" else "↓ 跳到用餐记录",
                     style = MaterialTheme.typography.labelLarge,
                     fontWeight = FontWeight.Bold,
                     color = ext.onQuickSetupRed,
@@ -86,6 +87,9 @@ fun QuickSetupRedBanner(
                     color = MaterialTheme.colorScheme.onSurface,
                 )
             }
+        }
+        if (hasSetup) {
+            TextButton(onClick = onOpenSettings) { Text("到设置修改详细资料 ›") }
         }
     }
 }
@@ -208,19 +212,14 @@ fun DaySummaryCard(
                 horizontalArrangement = Arrangement.spacedBy(8.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                val phaseText = day.phase?.label ?: "未选阶段"
-                val dt = day.dayType ?: if (hasLifting) DayType.TRAINING else DayType.NO_LIFT_DAILY
+                val dt = day.dayType ?: if (hasLifting) DayType.REST else DayType.NO_LIFT_DAILY
+                val canSwitch = hasLifting && dt != DayType.NO_LIFT_DAILY
+                val phasePrefix = day.phase?.let { "${it.label} · " }.orEmpty()
                 MicroPill(
-                    text = if (day.phase != null && hasLifting && dt != DayType.NO_LIFT_DAILY) {
-                        "$phaseText · ${dt.shortLabel} ⇄"
-                    } else if (day.phase != null) {
-                        "$phaseText · ${dt.shortLabel}"
-                    } else {
-                        "点此设阶段"
-                    },
+                    text = phasePrefix + dt.shortLabel + if (canSwitch) " ⇄" else "",
                     highlighted = true,
                     onClick = {
-                        if (day.phase != null && hasLifting && dt != DayType.NO_LIFT_DAILY) {
+                        if (canSwitch) {
                             val nextDt = if (dt == DayType.TRAINING) DayType.REST else DayType.TRAINING
                             onSwitchDayType(nextDt)
                         } else {
@@ -563,11 +562,6 @@ fun MealEntryCard(
 
             if (expanded) {
                 HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                Text(
-                    text = "原始 ${meal.raw.displaySlash()} g（${meal.raw.kcal.display(0)} kcal）× ${meal.factor.display(2)} → 计入 ${meal.adjusted.displaySlash()} g（${meal.adjusted.kcal.display(0)} kcal）· 供能比 ${meal.adjusted.ratio}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
                 day.details(meal).forEach { detailLine ->
                     Text(
                         text = detailLine,

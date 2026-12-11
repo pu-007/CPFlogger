@@ -58,14 +58,14 @@ data class AppUiState(
     val isToday: Boolean get() = selectedDate == today
     val activePlan: PlanEntry?
         get() = EffectivePlanResolver.planEffectiveOn(plans, selectedDate)
-            ?: plans.maxByOrNull { it.effectiveDate }
+    val currentPlan: PlanEntry?
+        get() = EffectivePlanResolver.planEffectiveOn(plans, today)
     val latestBody: BodyProfile?
         get() = day?.body
             ?: EffectivePlanResolver.measurementEffectiveOn(measurements, selectedDate)
-            ?: measurements.maxByOrNull { it.date }?.toBodyProfile()
             ?: activePlan?.let { BodyProfile(it.heightCm, it.weightKg, it.effectiveDate) }
     val needsQuickSetup: Boolean
-        get() = plans.isEmpty() && day?.target == null
+        get() = plans.isEmpty()
 }
 
 class DayModel(private val app: Application) : AndroidViewModel(app) {
@@ -106,6 +106,7 @@ class DayModel(private val app: Application) : AndroidViewModel(app) {
                     plans = plans,
                     measurements = measurements,
                     sevenDayPoints = spark,
+                    pendingWeightSuggestion = null,
                     error = "",
                 )
             }
@@ -134,6 +135,7 @@ class DayModel(private val app: Application) : AndroidViewModel(app) {
                     aiPrompt = prompt,
                     currentRefDoc = refDoc,
                     sevenDayPoints = spark,
+                    pendingWeightSuggestion = null,
                     error = "",
                 )
             }
@@ -191,7 +193,7 @@ class DayModel(private val app: Application) : AndroidViewModel(app) {
     fun switchDayTypeOnCurrentDay(newDayType: DayType, done: () -> Unit = {}) {
         val cur = _state.value
         val day = cur.day ?: return
-        val plan = EffectivePlanResolver.planEffectiveOn(cur.plans, day.date) ?: cur.activePlan
+        val plan = cur.activePlan
         commitDay(day.date, { current ->
             val updatedTarget = plan?.targetFor(newDayType) ?: current.target
             current.copy(dayType = newDayType, target = updatedTarget)
@@ -208,14 +210,10 @@ class DayModel(private val app: Application) : AndroidViewModel(app) {
                 if (isToday) {
                     val activePlan = EffectivePlanResolver.planEffectiveOn(journal.loadPlans(), date)
                     if (activePlan != null) {
-                        val dt = currentDay.dayType ?: activePlan.activeDayType()
-                        val updatedPlan = activePlan.withTargetFor(dt, newTarget).copy(
-                            effectiveDate = date,
-                            createdAtEpochMs = System.currentTimeMillis(),
-                        )
+                        val dt = currentDay.dayType ?: activePlan.defaultDayType
+                        val updatedPlan = activePlan.withTargetFor(dt, newTarget).newRevision(date)
                         val savedDay = journal.savePlanAndApplyToDate(updatedPlan, null, date)!!
-                        val savedExact = journal.update(date) { savedDay.copy(target = newTarget) }
-                        reloadAfterWrite(date, savedExact)
+                        reloadAfterWrite(date, savedDay)
                     } else {
                         val savedDay = journal.update(date) { it.copy(target = newTarget) }
                         reloadAfterWrite(date, savedDay)
@@ -257,23 +255,19 @@ class DayModel(private val app: Application) : AndroidViewModel(app) {
 
     fun confirmFirstPhaseFactor(phase: Phase, chosenFactor: BigDecimal, done: () -> Unit = {}) {
         val cur = _state.value
-        val active = cur.activePlan
+        val active = cur.currentPlan
         _state.value = cur.copy(pendingFirstPhaseSheet = null)
         if (active == null) {
             commitDay(cur.selectedDate, { it.copy(phase = phase, factor = chosenFactor) }) { done() }
             return
         }
         val updated = when (phase) {
-            Phase.CUTTING -> active.copy(
-                effectiveDate = LocalDate.now(),
-                createdAtEpochMs = System.currentTimeMillis(),
+            Phase.CUTTING -> active.newRevision(LocalDate.now()).copy(
                 phase = phase,
                 cuttingFactor = chosenFactor,
                 cuttingFactorConfirmed = true,
             )
-            Phase.BULKING -> active.copy(
-                effectiveDate = LocalDate.now(),
-                createdAtEpochMs = System.currentTimeMillis(),
+            Phase.BULKING -> active.newRevision(LocalDate.now()).copy(
                 phase = phase,
                 bulkingFactor = chosenFactor,
                 bulkingFactorConfirmed = true,
@@ -296,15 +290,11 @@ class DayModel(private val app: Application) : AndroidViewModel(app) {
                 if (isToday && activePlan != null) {
                     val p = cur.day?.phase ?: activePlan.phase
                     val updatedPlan = when (p) {
-                        Phase.CUTTING -> activePlan.copy(
-                            effectiveDate = date,
-                            createdAtEpochMs = System.currentTimeMillis(),
+                        Phase.CUTTING -> activePlan.newRevision(date).copy(
                             cuttingFactor = newFactor,
                             cuttingFactorConfirmed = true,
                         )
-                        Phase.BULKING -> activePlan.copy(
-                            effectiveDate = date,
-                            createdAtEpochMs = System.currentTimeMillis(),
+                        Phase.BULKING -> activePlan.newRevision(date).copy(
                             bulkingFactor = newFactor,
                             bulkingFactorConfirmed = true,
                         )
@@ -324,9 +314,7 @@ class DayModel(private val app: Application) : AndroidViewModel(app) {
             val ok = runIo(isWrite = true) {
                 val (updatedDay, suggestion) = journal.recordMeasurement(measureDate, heightCm, weightKg)
                 reloadAfterWrite(measureDate, updatedDay)
-                if (measureDate == LocalDate.now() && suggestion != null) {
-                    _state.value = _state.value.copy(pendingWeightSuggestion = suggestion)
-                }
+                _state.value = _state.value.copy(pendingWeightSuggestion = suggestion.takeIf { measureDate == LocalDate.now() })
             }
             if (ok) done()
         }
@@ -334,7 +322,7 @@ class DayModel(private val app: Application) : AndroidViewModel(app) {
 
     fun acceptWeightGoalSuggestion(done: () -> Unit = {}) {
         val sug = _state.value.pendingWeightSuggestion ?: return
-        _state.value = _state.value.copy(pendingWeightSuggestion = null)
+        if (!_state.value.isToday) return
         saveFullPlan(sug.proposedPlan, recordBodyMeasurement = false, applyToCurrentToday = true, done = done)
     }
 
@@ -406,7 +394,7 @@ class DayModel(private val app: Application) : AndroidViewModel(app) {
 
     fun applyCardioWeeklyKcal(weeklyKcal: BigDecimal, done: () -> Unit = {}) {
         val cur = _state.value
-        val plan = cur.activePlan ?: return
+        val plan = cur.currentPlan ?: return
         val outcome = SongSongFormulaEngine.calculate(
             gender = plan.gender,
             age = plan.age,
@@ -420,18 +408,14 @@ class DayModel(private val app: Application) : AndroidViewModel(app) {
             bulkingSurplusPercent = plan.bulkingSurplusPercent,
         )
         val updated = if (plan.targetMode == TargetMode.FORMULA_RECOMMENDED && outcome is FormulaOutcome.Success) {
-            plan.copy(
-                effectiveDate = LocalDate.now(),
-                createdAtEpochMs = System.currentTimeMillis(),
+            plan.newRevision(LocalDate.now()).copy(
                 weeklyCardioKcal = weeklyKcal,
                 trainingTarget = outcome.trainingTarget,
                 restTarget = outcome.restTarget,
                 noLiftTarget = outcome.noLiftTarget,
             )
         } else {
-            plan.copy(
-                effectiveDate = LocalDate.now(),
-                createdAtEpochMs = System.currentTimeMillis(),
+            plan.newRevision(LocalDate.now()).copy(
                 weeklyCardioKcal = weeklyKcal,
             )
         }
@@ -460,12 +444,17 @@ class DayModel(private val app: Application) : AndroidViewModel(app) {
                 val day = journal.load(openDate)
                 reloadAfterWrite(openDate, day)
                 _state.value = _state.value.copy(
+                    preferences = journal.loadPreferences(),
+                    aiPrompt = journal.loadPrompt(),
+                    currentRefDoc = null,
+                    pendingWeightSuggestion = null,
                     pendingConflicts = imported.conflicts,
                     tamperedNoticeDates = imported.externalTamperedDates,
                 )
             }
             val finalSummary = summary
             if (ok && finalSummary != null) {
+                ReminderScheduler.sync(app, _state.value.preferences)
                 onFinished("导入成功！共恢复 ${finalSummary.importedDays} 篇饮食日记与 ${finalSummary.importedMeasurements} 次体重记录。")
             }
         }
@@ -495,9 +484,15 @@ class DayModel(private val app: Application) : AndroidViewModel(app) {
         val plans = journal.loadPlans()
         val measurements = journal.loadMeasurements()
         val spark = buildSevenDaySparkline(date, updatedDay, summaries, plans, measurements)
-        _state.value = _state.value.copy(
+        val previous = _state.value
+        val suggestion = previous.pendingWeightSuggestion?.takeIf {
+            date == LocalDate.now() && updatedDay.body == it.newBody && updatedDay.dayType == previous.day?.dayType &&
+                plans == previous.plans
+        }
+        _state.value = previous.copy(
             selectedDate = date,
             day = updatedDay,
+            pendingWeightSuggestion = suggestion,
             summaries = summaries,
             plans = plans,
             measurements = measurements,

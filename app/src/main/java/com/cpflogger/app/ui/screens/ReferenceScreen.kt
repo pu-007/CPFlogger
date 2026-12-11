@@ -3,6 +3,8 @@ package com.cpflogger.app.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.lazy.LazyListScope
+import androidx.compose.foundation.lazy.LazyListState
 import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
@@ -16,7 +18,9 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.Dp
 import androidx.compose.ui.unit.dp
+import kotlinx.coroutines.launch
 import com.cpflogger.app.data.*
 import com.cpflogger.app.domain.*
 import com.cpflogger.app.domain.Target
@@ -48,7 +52,7 @@ fun ReferenceScreen(
     var cardViewMode by rememberSaveable { mutableStateOf(true) } // Default rich visual cards for Sheets 1-15
     var cardioCalcDialog by remember { mutableStateOf<Pair<String, BigDecimal>?>(null) }
 
-    val targetForQuota = currentDayTarget ?: activePlan?.let { it.targetFor(it.activeDayType()) }
+    val targetForQuota = currentDayTarget ?: activePlan?.let { it.targetFor(it.defaultDayType) }
 
     val closestWeightColHeader = remember(latestWeightKg, doc?.meta?.sheetNumber) {
         if (doc?.meta?.sheetNumber == 16 && latestWeightKg != null) {
@@ -236,11 +240,7 @@ fun ReferenceScreen(
 
         // Fuzzy Search results view
         if (searchQuery.isNotBlank()) {
-            LazyColumn(
-                Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
+            GuideList(spacing = 10.dp) {
                 item {
                     Text(
                         text = "模糊检索命中 ${searchHits.size} 条（支持跳字匹配与同义词如 BMR/基础代谢、油/脂肪）：",
@@ -292,11 +292,7 @@ fun ReferenceScreen(
                     ReferenceCatalog.ALL_SHEETS
                 }
             }
-            LazyColumn(
-                Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
+            GuideList(spacing = 8.dp) {
                 if (activePlan != null) {
                     item {
                         Surface(
@@ -369,12 +365,7 @@ fun ReferenceScreen(
                 CircularProgressIndicator()
             }
         } else {
-            LazyColumn(
-                state = listState,
-                modifier = Modifier.fillMaxSize(),
-                contentPadding = PaddingValues(16.dp),
-                verticalArrangement = Arrangement.spacedBy(12.dp),
-            ) {
+            GuideList(spacing = 12.dp, state = listState) {
                 // Embedded Interactive Mini-Apps at the top of Reference Screen
                 item(key = "embedded_mini_apps") {
                     ReferenceEmbeddedMiniApps(
@@ -442,7 +433,6 @@ fun ReferenceScreen(
                         placeholder = "点此在本篇松松指南下方写下你的常点外卖、餐次微调或个人心得…",
                         onSaveNote = onSaveReferenceNote,
                     )
-                    Spacer(Modifier.height(36.dp))
                 }
             }
         }
@@ -492,6 +482,30 @@ fun ReferenceScreen(
                 TextButton(onClick = { cardioCalcDialog = null }) { Text("关闭") }
             },
         )
+    }
+}
+
+@Composable
+private fun GuideList(
+    spacing: Dp,
+    state: LazyListState = rememberLazyListState(),
+    content: LazyListScope.() -> Unit,
+) {
+    val scope = rememberCoroutineScope()
+    Box(Modifier.fillMaxSize()) {
+        LazyColumn(
+            state = state,
+            modifier = Modifier.fillMaxSize(),
+            contentPadding = PaddingValues(start = 16.dp, top = 16.dp, end = 16.dp, bottom = 72.dp),
+            verticalArrangement = Arrangement.spacedBy(spacing),
+            content = content,
+        )
+        if (state.canScrollBackward) {
+            FilledTonalButton(
+                onClick = { scope.launch { state.scrollToItem(0) } },
+                modifier = Modifier.align(Alignment.BottomEnd).padding(12.dp),
+            ) { Text("回到顶部") }
+        }
     }
 }
 

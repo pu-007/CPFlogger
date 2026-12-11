@@ -166,7 +166,12 @@ data class MeasurementEntry(
     val date: LocalDate,
     val heightCm: BigDecimal,
     val weightKg: BigDecimal,
+    val createdAtEpochMs: Long = System.currentTimeMillis(),
 ) {
+    companion object {
+        val chronologicalOrder = compareBy<MeasurementEntry> { it.date }.thenBy { it.createdAtEpochMs }
+    }
+
     fun toBodyProfile(): BodyProfile = BodyProfile(heightCm, weightKg, date)
 }
 
@@ -206,10 +211,10 @@ data class MealExtras(
         if (isEmpty) return ""
         val parts = buildList {
             scores.forEach { (metric, score) -> add("${metric.inputKey}:$score") }
-            fiberG?.let { add("纤维:${it.display()}g") }
-            oilG?.let { add("油:${it.display()}g") }
-            saltG?.let { add("盐:${it.display()}g") }
-            sodiumMg?.let { add("钠:${it.display(0)}mg") }
+            fiberG?.let { add("纤维:${it.stripTrailingZeros().toPlainString()}g") }
+            oilG?.let { add("油:${it.stripTrailingZeros().toPlainString()}g") }
+            saltG?.let { add("盐:${it.stripTrailingZeros().toPlainString()}g") }
+            sodiumMg?.let { add("钠:${it.stripTrailingZeros().toPlainString()}mg") }
             if (vitamins.isNotBlank()) add("维:$vitamins")
             if (aminoAcids.isNotBlank()) add("氨:$aminoAcids")
         }
@@ -309,7 +314,6 @@ data class PlanEntry(
     val hasLifting: Boolean = true,
     val trainingLevel: TrainingLevel = TrainingLevel.INTERMEDIATE,
     val weeklyCardioKcal: BigDecimal = BigDecimal.ZERO,
-    val defaultDayType: DayType = DayType.TRAINING,
     val targetMode: TargetMode = TargetMode.FORMULA_RECOMMENDED,
     val cuttingDeficitPercent: BigDecimal = BigDecimal("20"),
     val bulkingSurplusPercent: BigDecimal = BigDecimal("5"),
@@ -327,9 +331,15 @@ data class PlanEntry(
     val manualFatGrams: BigDecimal = BigDecimal("60"),
     val formulaVersion: String = "songsong-1.0",
 ) {
-    fun activeDayType(): DayType = if (!hasLifting) DayType.NO_LIFT_DAILY else {
-        if (defaultDayType == DayType.NO_LIFT_DAILY) DayType.TRAINING else defaultDayType
-    }
+    fun newRevision(date: LocalDate): PlanEntry = copy(
+        id = UUID.randomUUID().toString(),
+        effectiveDate = date,
+        createdAtEpochMs = maxOf(System.currentTimeMillis(), createdAtEpochMs + 1),
+    )
+
+    val revisionKey get() = id to createdAtEpochMs
+
+    val defaultDayType: DayType get() = if (hasLifting) DayType.REST else DayType.NO_LIFT_DAILY
 
     fun targetFor(dayType: DayType): Target = when {
         !hasLifting || dayType == DayType.NO_LIFT_DAILY -> noLiftTarget

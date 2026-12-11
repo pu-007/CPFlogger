@@ -105,6 +105,31 @@ fun SettingsScreen(
         } else null
     }
 
+    val ratioShares = listOf(ratioC, ratioP, ratioF).mapNotNull(::decimal)
+        .takeIf { it.size == 3 && it.any { value -> value.signum() > 0 } }?.let(::Macros)
+    val targetsTriple = when (targetMode) {
+        TargetMode.FORMULA_RECOMMENDED -> (formulaPreview as? FormulaOutcome.Success)?.let {
+            Triple(it.trainingTarget, it.restTarget, it.noLiftTarget)
+        }
+        TargetMode.MANUAL_RATIO -> {
+            val train = decimal(manualTrainKcal)?.takeIf { it.signum() > 0 }
+            val rest = if (hasLifting) decimal(manualRestKcal)?.takeIf { it.signum() > 0 } else train
+            if (train == null || rest == null || ratioShares == null) null else {
+                val t = Target.fromRatio(train, ratioShares)
+                Triple(t, Target.fromRatio(rest, ratioShares), t)
+            }
+        }
+        TargetMode.MANUAL_PER_KG -> {
+            val train = decimal(cPerKgTrain)
+            val rest = if (hasLifting) decimal(cPerKgRest) else train
+            val protein = decimal(pPerKg)
+            val fat = decimal(fixedFatG)
+            if (weightKg == null || train == null || rest == null || protein == null || fat == null ||
+                (train + protein + fat).signum() == 0 || (rest + protein + fat).signum() == 0) null
+            else SongSongFormulaEngine.calculatePerKgTargets(weightKg, train, rest, protein, fat)
+        }
+    }
+
     Column(
         Modifier
             .fillMaxSize()
@@ -364,12 +389,7 @@ fun SettingsScreen(
                         OutlinedTextField(ratioP, { ratioP = it }, label = { Text("蛋白比") }, singleLine = true, modifier = Modifier.weight(1f))
                         OutlinedTextField(ratioF, { ratioF = it }, label = { Text("脂肪比") }, singleLine = true, modifier = Modifier.weight(1f))
                     }
-                    val kVal = decimal(manualTrainKcal)
-                    val cS = decimal(ratioC)
-                    val pS = decimal(ratioP)
-                    val fS = decimal(ratioF)
-                    if (kVal != null && kVal.signum() > 0 && cS != null && pS != null && fS != null && (cS + pS + fS).signum() > 0) {
-                        val previewT = Target.fromRatio(kVal, Macros(cS, pS, fS))
+                    targetsTriple?.first?.let { previewT ->
                         Text(
                             text = "约合每天 碳水 ${previewT.quotas.carbs.display()}g · 蛋白质 ${previewT.quotas.protein.display()}g · 脂肪 ${previewT.quotas.fat.display()}g",
                             style = MaterialTheme.typography.bodyMedium,
@@ -389,14 +409,9 @@ fun SettingsScreen(
                         OutlinedTextField(pPerKg, { pPerKg = it }, label = { Text("蛋白 g/kg") }, singleLine = true, modifier = Modifier.weight(1f))
                         OutlinedTextField(fixedFatG, { fixedFatG = it }, label = { Text("固定脂肪 g") }, singleLine = true, modifier = Modifier.weight(1f))
                     }
-                    val ct = decimal(cPerKgTrain)
-                    val cr = decimal(cPerKgRest) ?: ct
-                    val pk = decimal(pPerKg)
-                    val fg = decimal(fixedFatG)
-                    if (weightKg != null && ct != null && cr != null && pk != null && fg != null) {
-                        val (tTarget, _, _) = SongSongFormulaEngine.calculatePerKgTargets(weightKg, ct, cr, pk, fg)
+                    targetsTriple?.first?.let { tTarget ->
                         Text(
-                            text = "按当前 ${weightKg.display()} kg 算：碳水 ${tTarget.quotas.carbs.display()}g · 蛋白质 ${tTarget.quotas.protein.display()}g · 脂肪 ${tTarget.quotas.fat.display()}g，共 ${tTarget.kcal.display(0)} kcal（供能比 ${tTarget.ratioDisplay}）",
+                            text = "按当前 ${weightKg?.display()} kg 算：碳水 ${tTarget.quotas.carbs.display()}g · 蛋白质 ${tTarget.quotas.protein.display()}g · 脂肪 ${tTarget.quotas.fat.display()}g，共 ${tTarget.kcal.display(0)} kcal（供能比 ${tTarget.ratioDisplay}）",
                             style = MaterialTheme.typography.bodyMedium,
                             color = MaterialTheme.colorScheme.primary,
                         )
@@ -410,53 +425,24 @@ fun SettingsScreen(
             }
 
             Button(
+                enabled = heightCm != null && weightKg != null && age != null && targetsTriple != null &&
+                    decimal(cardioText) != null && decimal(cutDeficitText) != null && decimal(bulkSurplusText) != null &&
+                    decimal(cutFactorText)?.signum() == 1 && decimal(bulkFactorText)?.signum() == 1,
                 onClick = {
-                    if (heightCm == null || weightKg == null) return@Button
-                    val safeAge = age ?: 26
-                    val targetsTriple: Triple<Target, Target, Target>? = when (targetMode) {
-                        TargetMode.FORMULA_RECOMMENDED -> {
-                            (formulaPreview as? FormulaOutcome.Success)?.let {
-                                Triple(it.trainingTarget, it.restTarget, it.noLiftTarget)
-                            }
-                        }
-                        TargetMode.MANUAL_RATIO -> {
-                            val tk = decimal(manualTrainKcal)?.takeIf { it.signum() > 0 }
-                            val rk = decimal(manualRestKcal)?.takeIf { it.signum() > 0 } ?: tk
-                            val cs = decimal(ratioC)
-                            val ps = decimal(ratioP)
-                            val fs = decimal(ratioF)
-                            if (tk != null && rk != null && cs != null && ps != null && fs != null && (cs + ps + fs).signum() > 0) {
-                                val shares = Macros(cs, ps, fs)
-                                val t1 = Target.fromRatio(tk, shares, TargetMode.MANUAL_RATIO)
-                                val t2 = Target.fromRatio(rk, shares, TargetMode.MANUAL_RATIO)
-                                Triple(t1, t2, t1)
-                            } else null
-                        }
-                        TargetMode.MANUAL_PER_KG -> {
-                            val ct = decimal(cPerKgTrain)
-                            val cr = decimal(cPerKgRest) ?: ct
-                            val pk = decimal(pPerKg)
-                            val fg = decimal(fixedFatG)
-                            if (ct != null && cr != null && pk != null && fg != null) {
-                                SongSongFormulaEngine.calculatePerKgTargets(weightKg, ct, cr, pk, fg)
-                            } else null
-                        }
-                    }
-
+                    if (heightCm == null || weightKg == null || age == null) return@Button
                     if (targetsTriple != null) {
                         val isFirstTimePhase = (phase == Phase.CUTTING && activePlan?.cuttingFactorConfirmed != true) ||
                             (phase == Phase.BULKING && activePlan?.bulkingFactorConfirmed != true)
                         val newPlan = PlanEntry(
                             effectiveDate = LocalDate.now(),
                             gender = gender,
-                            age = safeAge,
+                            age = age,
                             heightCm = heightCm,
                             weightKg = weightKg,
                             phase = phase,
                             hasLifting = hasLifting,
                             trainingLevel = trainingLevel,
                             weeklyCardioKcal = cardio,
-                            defaultDayType = if (hasLifting) (activePlan?.defaultDayType?.takeIf { it != DayType.NO_LIFT_DAILY } ?: DayType.TRAINING) else DayType.NO_LIFT_DAILY,
                             targetMode = targetMode,
                             cuttingDeficitPercent = cutDef,
                             bulkingSurplusPercent = bulkSur,
@@ -477,7 +463,9 @@ fun SettingsScreen(
                             proteinPerKg = decimal(pPerKg) ?: BigDecimal("1.5"),
                             manualFatGrams = decimal(fixedFatG) ?: BigDecimal("60"),
                         )
-                        onSavePlan(newPlan, true, if (isFirstTimePhase) phase else null)
+                        val bodyChanged = latestBody == null || heightCm.compareTo(latestBody.heightCm) != 0 ||
+                            weightKg.compareTo(latestBody.weightKg) != 0
+                        onSavePlan(newPlan, bodyChanged, if (isFirstTimePhase) phase else null)
                     }
                 },
                 shape = CircleShape,
@@ -564,9 +552,7 @@ fun SettingsScreen(
                     val base = activePlan
                     if (base != null) {
                         onSavePlan(
-                            base.copy(
-                                effectiveDate = LocalDate.now(),
-                                createdAtEpochMs = System.currentTimeMillis(),
+                            base.newRevision(LocalDate.now()).copy(
                                 cuttingFactor = cutFactor,
                                 bulkingFactor = bulkFactor,
                                 cuttingFactorConfirmed = true,
@@ -577,7 +563,7 @@ fun SettingsScreen(
                         )
                     }
                 },
-                enabled = activePlan != null,
+                enabled = activePlan != null && decimal(cutFactorText)?.signum() == 1 && decimal(bulkFactorText)?.signum() == 1,
                 shape = CircleShape,
                 modifier = Modifier.fillMaxWidth(),
             ) {

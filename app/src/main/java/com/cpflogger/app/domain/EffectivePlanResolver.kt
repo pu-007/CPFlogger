@@ -16,12 +16,12 @@ data class WeightGoalSuggestion(
 object EffectivePlanResolver {
 
     fun planEffectiveOn(plans: List<PlanEntry>, date: LocalDate): PlanEntry? =
-        plans.filter { !it.effectiveDate.isAfter(date) }
+        plans.asReversed().filter { !it.effectiveDate.isAfter(date) }
             .maxWithOrNull(compareBy<PlanEntry> { it.effectiveDate }.thenBy { it.createdAtEpochMs })
 
     fun measurementEffectiveOn(measurements: List<MeasurementEntry>, date: LocalDate): BodyProfile? =
-        measurements.filter { !it.date.isAfter(date) }
-            .maxByOrNull { it.date }
+        measurements.asReversed().filter { !it.date.isAfter(date) }
+            .maxWithOrNull(MeasurementEntry.chronologicalOrder)
             ?.toBodyProfile()
 
     fun resolveBlankDay(
@@ -33,7 +33,7 @@ object EffectivePlanResolver {
         val plan = planEffectiveOn(plans, date)
         val body = measurementEffectiveOn(measurements, date)
         if (plan != null) {
-            val dt = plan.activeDayType()
+            val dt = plan.defaultDayType
             return Day(
                 date = date,
                 target = plan.targetFor(dt),
@@ -50,7 +50,7 @@ object EffectivePlanResolver {
             target = fallbackDay?.target,
             factor = fallbackDay?.factor ?: BigDecimal.ONE,
             phase = fallbackDay?.phase,
-            dayType = fallbackDay?.dayType,
+            dayType = if (fallbackDay?.dayType == DayType.NO_LIFT_DAILY) DayType.NO_LIFT_DAILY else DayType.REST,
             body = body ?: fallbackDay?.body,
             isPersisted = false,
         )
@@ -61,6 +61,7 @@ object EffectivePlanResolver {
         newHeightCm: BigDecimal,
         newWeightKg: BigDecimal,
         activePlan: PlanEntry?,
+        currentDayType: DayType?,
     ): WeightGoalSuggestion? {
         if (activePlan == null || activePlan.targetMode != TargetMode.FORMULA_RECOMMENDED) return null
         val newBody = BodyProfile(newHeightCm, newWeightKg, today)
@@ -77,11 +78,9 @@ object EffectivePlanResolver {
             bulkingSurplusPercent = activePlan.bulkingSurplusPercent,
         ) as? FormulaOutcome.Success ?: return null
 
-        val dt = activePlan.activeDayType()
+        val dt = currentDayType ?: activePlan.defaultDayType
         val oldTarget = activePlan.targetFor(dt)
-        val proposedPlan = activePlan.copy(
-            effectiveDate = today,
-            createdAtEpochMs = System.currentTimeMillis(),
+        val proposedPlan = activePlan.newRevision(today).copy(
             heightCm = newHeightCm,
             weightKg = newWeightKg,
             trainingTarget = outcome.trainingTarget,
