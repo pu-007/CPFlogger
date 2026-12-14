@@ -41,7 +41,7 @@ private val DECIMAL_REGEX = Regex(NUMBER_TOKEN)
 private val CODE_FENCE_REGEX = Regex("```(?:[a-zA-Z0-9_-]+)?\\s*([\\s\\S]*?)```")
 
 private val EXTRA_KEY_REGEX = Regex(
-    "(?:^|[\\s,，;；/]+)(膳食纤维评分|纤维评分|盐评分|氨基酸评分|膳食纤维|纤维|fiber|fib|烹调油|用油|油|oil|食盐|盐|salt|钠|sodium|na|维生素|维|vitamins?|vit|氨基酸|氨|aa|amino)\\s*[:：=]\\s*",
+    "(?:^|[\\s,，;；/]+)(膳食纤维评分|纤维评分|盐评分|氨基酸评分|膳食纤维|纤维|fiber|fib|烹调油|用油|油|oil|食盐|盐|salt|钠|sodium|na|缺维|维生素关注|维生素|维|vitamins?|vit|氨基酸|氨|aa|amino)\\s*[:：=]\\s*",
     RegexOption.IGNORE_CASE,
 )
 
@@ -67,6 +67,7 @@ private fun readMealExtras(segment: String): MealExtras? {
     var sodiumMg: BigDecimal? = null
     var vitamins = ""
     var aminoAcids = ""
+    var vitaminHints: Set<Vitamin>? = null
 
     for (idx in matches.indices) {
         val m = matches[idx]
@@ -84,8 +85,13 @@ private fun readMealExtras(segment: String): MealExtras? {
             else -> null
         }
         if (metric != null && key.endsWith("评分")) {
+            if (rawVal in setOf("未知", "无法判断", "?")) continue
             val score = rawVal.singleOrNull()?.digitToIntOrNull()?.takeIf { it in 0..5 } ?: return null
             scores[metric] = score
+            continue
+        }
+        if (key == "缺维" || key == "维生素关注") {
+            vitaminHints = try { parseVitaminHints(rawVal) } catch (_: IllegalArgumentException) { return null }
             continue
         }
         if (rawVal.isEmpty()) continue
@@ -125,10 +131,11 @@ private fun readMealExtras(segment: String): MealExtras? {
         sodiumMg = sodiumMg,
         vitamins = vitamins,
         aminoAcids = aminoAcids,
+        vitaminHints = vitaminHints,
     )
 }
 
-fun parseMealExtras(segment: String): MealExtras = requireNotNull(readMealExtras(segment)) { "每项评分请填 0 到 5 的整数" }
+fun parseMealExtras(segment: String): MealExtras = requireNotNull(readMealExtras(segment)) { "评分请填 0 到 5，缺维请用 A、B1、B12、C 等代号，无法判断填未知。" }
 
 private fun parseSingleMealLine(line: String): Parsed? {
     val trimmed = line.trim().removeSurrounding("`").trim()
@@ -177,7 +184,7 @@ fun diagnoseMealInput(input: String): ParseMealResult {
 
     val extrasPart = candidate.replace('｜', '|').substringAfter('|', "")
     if (readMealExtras(extrasPart) == null) {
-        return ParseMealResult.NeedsCorrection(input, CorrectionReason.INVALID_SCORE, "每项评分请填 0 到 5 的整数。")
+        return ParseMealResult.NeedsCorrection(input, CorrectionReason.INVALID_SCORE, "评分请填 0 到 5，缺维请用 A、B1、B12、C 等代号，无法判断填未知。")
     }
     if (valuesPart.isEmpty()) {
         return ParseMealResult.NeedsCorrection(

@@ -3,6 +3,7 @@ package com.cpflogger.app
 import com.cpflogger.app.data.*
 import com.cpflogger.app.domain.*
 import com.cpflogger.app.domain.Target
+import com.cpflogger.app.ui.sheets.SetupDraft
 import org.junit.Assert.*
 import org.junit.Rule
 import org.junit.Test
@@ -17,6 +18,255 @@ class JournalTest {
     @get:Rule
     val folder = TemporaryFolder()
     private val date = LocalDate.of(2026, 12, 10)
+
+    @Test
+    fun vitaminCodesStaySeparateFromMacrosAndSurviveBackup() {
+        val parsed = parseMeal("60/30/10 #午饭 | 盐评分:3 缺维:a，b1、B12,C")!!
+        assertEquals("60/30/10", parsed.raw.displaySlash())
+        assertEquals(setOf(Vitamin.A, Vitamin.B1, Vitamin.B12, Vitamin.C), parsed.extras.vitaminHints)
+        assertEquals("A,B1,B12,C", parsed.extras.vitaminHints!!.vitaminCodes())
+        val meal = Meal(parsed.raw, parsed.note, LocalTime.NOON, BigDecimal.ONE, extras = parsed.extras)
+        assertEquals(parsed.extras, parseMeal(meal.toEditableInput())!!.extras)
+        val journal = Journal(folder.newFolder())
+        journal.update(date) { it.put(meal).copy(note = "\r\n维生素备注\n---\n  ") }
+        val restored = Journal(folder.newFolder())
+        restored.importMarkdownMap(journal.exportAllMarkdownFiles())
+        assertEquals(journal.load(date), restored.load(date))
+        assertEquals(emptySet<Vitamin>(), parseMeal("1/2/3 | 缺维:无")!!.extras.vitaminHints)
+        assertNull(parseMeal("1/2/3 | 缺维:未知")!!.extras.vitaminHints)
+        assertNull(parseMeal("1/2/3")!!.extras.vitaminHints)
+        assertNull(parseMeal("1/2/3 | 缺维:B99"))
+        assertNull(parseMeal("1/2/3 | 缺维:"))
+        assertTrue(AiPromptDefaults.DEFAULT_PROMPT.endsWith("---\n补充说明\n"))
+        assertTrue(AiPromptDefaults.DEFAULT_PROMPT.contains("缺维:A,C"))
+        val sample = AiPromptDefaults.DEFAULT_PROMPT.substringAfter("```text\n").substringBefore("\n```")
+        val sampleParsed = parseMeal(sample)!!
+        assertEquals("60/30/10", sampleParsed.raw.displaySlash())
+        assertNull(sampleParsed.extras.saltG)
+        assertNull(sampleParsed.extras.sodiumMg)
+        assertFalse(sampleParsed.extras.scores.containsKey(MealMetric.SALT))
+        assertEquals("3", sampleParsed.extras.fiberG!!.display())
+        assertEquals("5", sampleParsed.extras.oilG!!.display())
+        assertEquals(emptyMap<MealMetric, Int>(), parseMeal("1/2/3 | 膳食纤维评分:未知 盐评分:未知 氨基酸评分:未知 缺维:未知")!!.extras.scores)
+        assertEquals(sampleParsed, parseMeal(AiPromptDefaults.DEFAULT_PROMPT))
+    }
+
+    @Test
+    fun metCalculatorUsesNetAdditionalEnergyAndMinuteUnits() {
+        val estimate = ReferenceCalculators.metCardio(BigDecimal("60"), BigDecimal("4.8"), BigDecimal("120"))
+        assertEquals("228", estimate.hourlyKcal.display())
+        assertEquals("456", estimate.weeklyKcal.display())
+        assertEquals("65.1", estimate.dailyKcal.display())
+        assertEquals("0", ReferenceCalculators.metCardio(BigDecimal("60"), BigDecimal.ONE, BigDecimal("120")).weeklyKcal.display())
+        assertThrows(IllegalArgumentException::class.java) {
+            ReferenceCalculators.metCardio(BigDecimal("60"), BigDecimal("4.8"), BigDecimal("10081"))
+        }
+    }
+
+    @Test
+    fun formulaChoicePersistsAndCardioRevisionUsesAdoptedLeanMass() {
+        val target = Target.fromRatio(BigDecimal("1800"), Macros(BigDecimal("5"), BigDecimal("3"), BigDecimal("2")))
+        val plan = PlanEntry(effectiveDate = date, trainingTarget = target, restTarget = target, noLiftTarget = target,
+            bmrMethod = BmrMethod.CUNNINGHAM, leanMassKg = BigDecimal("55"))
+        assertEquals("1710", EnergyEstimate.from(plan)!!.bmr.display())
+        val journal = Journal(folder.root)
+        journal.savePlanAndApplyToDate(plan, null, date)
+        val restored = Journal(folder.root).loadPlans().single()
+        assertEquals(plan.bmrMethod, restored.bmrMethod)
+        assertEquals(plan.leanMassKg, restored.leanMassKg)
+        assertEquals("1710", EnergyEstimate.from(restored.withWeeklyCardio(BigDecimal("700"), 120, date.plusDays(1)))!!.bmr.display())
+        assertEquals(plan.bmrMethod, SetupDraft.from(restored, null).bmrMethod)
+        assertEquals("55", SetupDraft.from(restored, null).leanMassText)
+        assertNull(EnergyEstimate.from(plan.copy(age = 17)))
+        assertNull(EnergyEstimate.from(plan.copy(leanMassKg = BigDecimal("100"))))
+        assertNull(EnergyEstimate.from(plan.copy(leanMassKg = BigDecimal.ZERO)))
+        assertEquals("1618.9", EnergyEstimate.from(plan.copy(bmrMethod = BmrMethod.MIFFLIN_ST_JEOR))!!.bmr.display())
+    }
+
+    @Test
+    fun referenceCalculatorsUseConsistentRatesAndRejectInvalidInput() {
+        assertEquals("200", ReferenceCalculators.foodWeight(BigDecimal("60"), BigDecimal("30")).display())
+        assertEquals("33.3", ReferenceCalculators.foodWeight(BigDecimal("10"), BigDecimal("30")).display())
+        assertEquals("20", ReferenceCalculators.fruitCarbs(BigDecimal("200"), BigDecimal("10")).display())
+        assertEquals("0", ReferenceCalculators.foodWeight(BigDecimal.ZERO, BigDecimal("30")).display())
+        listOf("0", "-1", "101").forEach { rate ->
+            assertThrows(IllegalArgumentException::class.java) { ReferenceCalculators.foodWeight(BigDecimal("10"), BigDecimal(rate)) }
+        }
+        assertThrows(IllegalArgumentException::class.java) { ReferenceCalculators.fruitCarbs(BigDecimal("-1"), BigDecimal("10")) }
+    }
+
+    @Test
+    fun cardioCalculatorKeepsOriginalHeavyWeightCoefficientsAndMinuteUnits() {
+        fun estimate(weight: String, minutes: String = "120") = ReferenceCalculators.heartRateCardio(
+            BigDecimal(weight), BigDecimal("60"), BigDecimal("120"), BigDecimal(minutes))
+        assertEquals(BigDecimal("330"), estimate("50").hourlyKcal)
+        assertEquals(BigDecimal("660"), estimate("50").weeklyKcal)
+        assertEquals(BigDecimal("94"), estimate("50").dailyKcal)
+        assertEquals(BigDecimal("165"), estimate("50", "30").weeklyKcal)
+        assertEquals(BigDecimal.ZERO, estimate("50", "0").weeklyKcal)
+        assertEquals(BigDecimal("650"), estimate("110").hourlyKcal)
+        assertEquals(BigDecimal("700"), estimate("115").hourlyKcal)
+        assertEquals(BigDecimal("710"), estimate("120").hourlyKcal)
+        listOf("-1", "10081").forEach { minutes ->
+            assertThrows(IllegalArgumentException::class.java) { estimate("68", minutes) }
+        }
+        assertThrows(IllegalArgumentException::class.java) {
+            ReferenceCalculators.heartRateCardio(BigDecimal("68"), BigDecimal("80"), BigDecimal("70"), BigDecimal("120"))
+        }
+    }
+
+    @Test
+    fun dailyTipsHaveUniqueIdsValidBundledSourcesAndStableRotation() {
+        val tips = SongSongKnowledgeBase.DAILY_TIPS
+        val referenceRoot = listOf(File("../reference"), File("reference")).first { it.isDirectory }
+        assertTrue(tips.size >= 30)
+        assertEquals(tips.size, tips.map { it.id }.toSet().size)
+        tips.forEach { tip ->
+            val source = File(referenceRoot, tip.refPath)
+            assertTrue(tip.refPath, source.isFile)
+            tip.refAnchor?.let { anchor -> assertTrue("${tip.id}#$anchor", source.readText().contains("<!-- cpf:anchor=$anchor -->")) }
+            assertTrue(tip.quote.length in 10..140)
+        }
+        assertEquals(tips.size, (0 until tips.size).map { SongSongKnowledgeBase.dailyTipFor(date, it).id }.toSet().size)
+        assertEquals(SongSongKnowledgeBase.dailyTipFor(date), SongSongKnowledgeBase.dailyTipFor(date, tips.size))
+        listOf(LocalDate.MIN, LocalDate.MAX, date).forEach { day ->
+            assertTrue(SongSongKnowledgeBase.dailyTipFor(day, Int.MIN_VALUE) in tips)
+            assertTrue(SongSongKnowledgeBase.dailyTipFor(day, Int.MAX_VALUE) in tips)
+        }
+    }
+
+    @Test
+    fun manyMealsKeepExactCumulativeValuesAndIdentity() {
+        val meals = (1..12).map { index -> meal("0.1/0.2/0.3 #餐$index", "%02d:00".format(index), "1.20") }
+        val original = Day(date, meals = meals.take(3)).mealChartPoints()
+        val extended = Day(date, meals = meals.reversed()).mealChartPoints()
+        assertEquals(12, extended.size)
+        assertEquals(original, extended.take(3))
+        assertEquals("56.16", extended.last().cumulativeKcal.display(2))
+        assertEquals(meals.last().id, extended.last().meal.id)
+    }
+
+    @Test
+    fun chartTapUsesDrawingPaddingAndClampsEdges() {
+        assertEquals(0, nearestChartIndex(-100f, 360f, 18f, 7))
+        assertEquals(0, nearestChartIndex(18f, 360f, 18f, 7))
+        assertEquals(3, nearestChartIndex(180f, 360f, 18f, 7))
+        assertEquals(6, nearestChartIndex(342f, 360f, 18f, 7))
+        assertEquals(6, nearestChartIndex(900f, 360f, 18f, 7))
+        assertEquals(0, nearestChartIndex(100f, 360f, 18f, 1))
+    }
+
+    @Test
+    fun weekendReviewPreservesThisWeekAndOnlySchedulesNextMonday() {
+        val journal = Journal(folder.root)
+        val sunday = LocalDate.of(2026, 12, 13)
+        val saturday = sunday.minusDays(1)
+        val target = Target.fromRatio(BigDecimal("1800"), Macros(BigDecimal("5"), BigDecimal("3"), BigDecimal("2")))
+        val plan = PlanEntry(effectiveDate = sunday.minusDays(6), trainingTarget = target, restTarget = target, noLiftTarget = target)
+        journal.savePlanAndApplyToDate(plan, null, saturday)
+        journal.update(sunday) { it.copy(note = "\r\n周末笔记\n---\n保留  ") }
+        val saturdayBefore = journal.load(saturday)
+        val sundayBefore = journal.load(sunday)
+        val earlyMonday = journal.update(sunday.plusDays(1)) { it.copy(note = "提前写的日记") }
+        val review = WeeklyCardioReview(BigDecimal.ZERO, 120, BigDecimal("500"), 150, BigDecimal("700"))
+        journal.saveWeeklyCardioReview(sunday, review, saturday)
+        assertEquals(saturdayBefore, journal.load(saturday))
+        assertEquals(sundayBefore.copy(weeklyCardioReview = review), journal.load(sunday))
+        assertEquals(earlyMonday, journal.load(sunday.plusDays(1)))
+        assertEquals(BigDecimal.ZERO, EffectivePlanResolver.planEffectiveOn(journal.loadPlans(), sunday)!!.weeklyCardioKcal)
+        val nextPlan = EffectivePlanResolver.planEffectiveOn(journal.loadPlans(), sunday.plusDays(1))!!
+        assertEquals(BigDecimal("700"), nextPlan.weeklyCardioKcal)
+        assertEquals(150, nextPlan.weeklyCardioMinutes)
+        assertEquals(BigDecimal("700"), EffectivePlanResolver.planEffectiveOn(journal.loadPlans(), sunday.plusDays(2))!!.weeklyCardioKcal)
+        val restored = Journal(folder.root)
+        assertEquals(review, restored.load(sunday).weeklyCardioReview)
+        val targetSnapshot = restored.load(sunday.plusDays(2)).target
+        restored.saveWeeklyCardioReview(sunday, review.copy(actualMinutes = 130, nextMinutes = null, nextKcal = null), sunday.plusDays(8))
+        assertEquals(130, restored.load(sunday).weeklyCardioReview!!.actualMinutes)
+        assertEquals(review.nextKcal, restored.load(sunday).weeklyCardioReview!!.nextKcal)
+        assertEquals(targetSnapshot, restored.load(sunday.plusDays(2)).target)
+        val destination = Journal(folder.newFolder())
+        destination.importMarkdownMap(restored.exportAllMarkdownFiles())
+        assertEquals(restored.load(sunday), destination.load(sunday))
+        assertEquals(restored.loadPlans(), destination.loadPlans())
+        assertThrows(IllegalArgumentException::class.java) {
+            restored.saveWeeklyCardioReview(sunday, review, sunday.plusDays(8))
+        }
+    }
+
+    @Test
+    fun cardioReviewConflictKeepsBothVersionsAndManualTargetsStayFixed() {
+        assertThrows(IllegalArgumentException::class.java) { WeeklyCardioReview(BigDecimal.ZERO, 10081, null, null, null) }
+        assertThrows(IllegalArgumentException::class.java) { WeeklyCardioReview(BigDecimal.ZERO, 0, null, -1, null) }
+        val sunday = LocalDate.of(2026, 12, 13)
+        val target = Target.fromRatio(BigDecimal("1800"), Macros(BigDecimal("5"), BigDecimal("3"), BigDecimal("2")))
+        val manual = PlanEntry(effectiveDate = sunday.minusDays(6), targetMode = TargetMode.MANUAL_RATIO,
+            trainingTarget = target, restTarget = target, noLiftTarget = target)
+        val changed = manual.withWeeklyCardio(BigDecimal("900"), 180, sunday.plusDays(1))
+        assertEquals(manual.restTarget, changed.restTarget)
+        assertEquals(manual.trainingTarget, changed.trainingTarget)
+        val journal = Journal(folder.root)
+        journal.savePlanAndApplyToDate(manual, null, sunday)
+        val review = WeeklyCardioReview(BigDecimal.ZERO, 100, null, null, null)
+        journal.saveWeeklyCardioReview(sunday, review, sunday)
+        val incoming = journal.load(sunday).copy(weeklyCardioReview = review.copy(actualMinutes = 110))
+        val result = journal.importMarkdownMap(mapOf("journal/2026/12/$sunday.md" to DayMarkdown.encode(incoming)))
+        assertEquals(1, result.conflicts.size)
+        assertEquals(100, journal.load(sunday).weeklyCardioReview!!.actualMinutes)
+        journal.resolveConflict(result.conflicts.single(), true)
+        assertEquals(110, journal.load(sunday).weeklyCardioReview!!.actualMinutes)
+    }
+
+    @Test
+    fun recordingContinuityDoesNotCountEmptyDaysOrFutureRecords() {
+        fun summary(offset: Long, meals: Int) = DaySummary(date.plusDays(offset), meals, Macros.ZERO, null, false, false, null, null, null)
+        val summaries = listOf(summary(-3, 1), summary(-2, 1), summary(-1, 2), summary(0, 0), summary(1, 1))
+        assertEquals(3, recordingStreak(summaries, date))
+        assertEquals(1, recordingStreak(summaries, date.plusDays(1)))
+        assertEquals(0, recordingStreak(emptyList(), date))
+    }
+
+    @Test
+    fun energyEstimateSurvivesRestartAndNewPlansWithoutChangingNotes() {
+        val journal = Journal(folder.root)
+        val target = Target.fromRatio(BigDecimal("1800"), Macros(BigDecimal("5"), BigDecimal("3"), BigDecimal("2")))
+        val plan = PlanEntry(effectiveDate = date, trainingTarget = target, restTarget = target, noLiftTarget = target,
+            cuttingDeficitPercent = BigDecimal("25"), bulkingSurplusPercent = BigDecimal("8"))
+        val notes = "\r\n我的备注\n---\n```\n保留  \n```\n"
+        journal.savePlanAndApplyToDate(plan, null, date)
+        journal.update(date) { it.copy(note = notes).put(meal("60/30/10", "12:00", "1.20")) }
+        val frozen = journal.load(date).energyEstimate!!
+        journal.savePlanAndApplyToDate(plan.newRevision(date.plusDays(1)).copy(weightKg = BigDecimal("90")), null, date.plusDays(1))
+        val restored = Journal(folder.root).load(date)
+        assertEquals(frozen, restored.energyEstimate)
+        assertEquals(notes, restored.note)
+        assertNotEquals(frozen, journal.load(date.plusDays(2)).energyEstimate)
+        assertEquals("25", journal.loadPlans().first().cuttingDeficitPercent.display())
+        assertEquals("8", journal.loadPlans().first().bulkingSurplusPercent.display())
+        val before = restored.target
+        journal.recordMeasurement(date, BigDecimal("170"), BigDecimal("65"))
+        assertEquals(frozen, journal.load(date).energyEstimate)
+        assertEquals(before, journal.load(date).target)
+        assertNull(DayMarkdown.decode(DayMarkdown.encode(Day(date, note = notes))).energyEstimate)
+    }
+
+    @Test
+    fun deficitControlsTargetsAndRejectsInvalidPercentages() {
+        fun calculate(deficit: String, surplus: String = "5") = SongSongFormulaEngine.calculate(
+            Gender.MALE, 26, BigDecimal("170"), BigDecimal("68"), Phase.CUTTING, true,
+            TrainingLevel.INTERMEDIATE, BigDecimal.ZERO, BigDecimal(deficit), BigDecimal(surplus))
+        val default = calculate("20") as FormulaOutcome.Success
+        val custom = calculate("25") as FormulaOutcome.Success
+        assertEquals(0, default.restTarget.kcal.compareTo(default.restMaintenance * BigDecimal("0.80")))
+        assertEquals(0, custom.restTarget.kcal.compareTo(custom.restMaintenance * BigDecimal("0.75")))
+        listOf("-1", "100", "120").forEach { assertTrue(calculate(it) is FormulaOutcome.QuotaConflict) }
+        assertTrue(calculate("20", "-5") is FormulaOutcome.QuotaConflict)
+        val plan = PlanEntry(effectiveDate = date, trainingTarget = custom.trainingTarget, restTarget = custom.restTarget,
+            noLiftTarget = custom.noLiftTarget, cuttingDeficitPercent = BigDecimal("25"), bulkingSurplusPercent = BigDecimal("8"))
+        val draft = SetupDraft.from(plan, null)
+        assertEquals("25", draft.deficitText)
+        assertEquals("8", draft.surplusText)
+    }
 
     private fun meal(text: String, time: String, factor: String): Meal {
         val parsed = parseMeal(text)!!
@@ -429,8 +679,9 @@ class JournalTest {
         // Daily tips & dynamic cardio guidance
         val tip = SongSongKnowledgeBase.dailyTipFor(date)
         assertTrue(tip.quote.isNotBlank() && tip.refPath.startsWith("好人松松/"))
-        assertTrue(SongSongKnowledgeBase.cardioGuidanceFor(Phase.CUTTING, BigDecimal("65")).contains("2 小时"))
-        assertTrue(SongSongKnowledgeBase.cardioGuidanceFor(Phase.CUTTING, BigDecimal("88")).contains("不做有氧"))
+        assertTrue(SongSongKnowledgeBase.cardioGuidanceFor(Phase.CUTTING, BigDecimal("65")).contains("每周时长"))
+        assertTrue(SongSongKnowledgeBase.cardioGuidanceFor(Phase.CUTTING, BigDecimal("88")).contains("复盘"))
+        assertTrue(SongSongKnowledgeBase.cardioGuidanceFor(Phase.BULKING, null).contains("安排有氧"))
     }
 
     @Test

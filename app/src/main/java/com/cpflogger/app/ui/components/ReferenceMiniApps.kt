@@ -1,18 +1,25 @@
 package com.cpflogger.app.ui.components
 
-import androidx.compose.animation.animateContentSize
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.background
 import androidx.compose.foundation.layout.*
+import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
+import androidx.compose.runtime.saveable.rememberSaveableStateHolder
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.platform.LocalClipboardManager
+import androidx.compose.ui.platform.LocalFocusManager
+import androidx.compose.ui.text.AnnotatedString
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.cpflogger.app.data.MealSlotPlanCard
@@ -42,230 +49,176 @@ private val FOOD_RATE_PRESETS = listOf(
     FoodRatePreset("乳清蛋白粉", "蛋白", 75),
 )
 
-/**
- * Embedded mini-calculator suite inside ReferenceScreen to make SongSong's spreadsheets effortless to use.
- */
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 fun ReferenceEmbeddedMiniApps(
     openCardio: Boolean,
     latestWeightKg: BigDecimal?,
     currentTarget: Target?,
+    applyToDraft: Boolean,
     onApplyWeeklyCardio: (BigDecimal) -> Unit,
     onOpenVideo: (String) -> Unit,
 ) {
     var expanded by rememberSaveable(openCardio) { mutableStateOf(openCardio) }
-    var activeTool by rememberSaveable(openCardio) { mutableIntStateOf(if (openCardio) 1 else 0) } // 0: 食物重量换算, 1: 心率有氧计算, 2: 水果置换米饭
-
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = Modifier
-            .fillMaxWidth()
-            .animateContentSize(),
-    ) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
+    var activeTool by rememberSaveable(openCardio) { mutableIntStateOf(if (openCardio) 1 else 0) }
+    val toolStates = rememberSaveableStateHolder()
+    val focus = LocalFocusManager.current
+    TextButton(onClick = { expanded = true }) { Text("计算工具") }
+    if (expanded) {
+        ModalBottomSheet(
+            onDismissRequest = { expanded = false },
+            sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true),
+        ) {
+            Column(
+                Modifier.fillMaxWidth().verticalScroll(rememberScrollState()).imePadding()
+                    .navigationBarsPadding().padding(horizontal = 24.dp).padding(bottom = 24.dp),
+                verticalArrangement = Arrangement.spacedBy(16.dp),
             ) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        text = "🧮 嵌入式速算小程序（代入你的数据）",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Text(
-                        text = "食物克数反算 · 心率法有氧计算 · 水果置换熟米饭",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+                Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                    Text("计算工具", style = MaterialTheme.typography.titleLarge, modifier = Modifier.weight(1f))
+                    TextButton(onClick = { expanded = false }) { Text("完成") }
                 }
-                FilledTonalButton(
-                    onClick = { expanded = !expanded },
-                    shape = CircleShape,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                ) {
-                    Text(if (expanded) "收起 ▴" else "展开算一算 ▾")
-                }
-            }
-
-            if (expanded) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf("🍚 食物克数换算", "💓 心率有氧速算", "🍎 水果置换主食").forEachIndexed { i, lbl ->
-                        FilterChip(
-                            selected = activeTool == i,
-                            onClick = { activeTool = i },
-                            label = { Text(lbl) },
-                        )
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    listOf("食物克数", "有氧预估", "水果换算").forEachIndexed { index, label ->
+                        FilterChip(selected = activeTool == index, onClick = {
+                            focus.clearFocus()
+                            activeTool = index
+                        }, label = { Text(label) }, modifier = Modifier.heightIn(min = 48.dp))
                     }
                 }
-
-                when (activeTool) {
+                toolStates.SaveableStateProvider(activeTool) {
+                  when (activeTool) {
                     0 -> FoodWeightMiniApp(currentTarget, onOpenVideo)
-                    1 -> HeartRateCardioMiniApp(latestWeightKg, onApplyWeeklyCardio, onOpenVideo)
+                    1 -> HeartRateCardioMiniApp(latestWeightKg, applyToDraft, {
+                        focus.clearFocus()
+                        onApplyWeeklyCardio(it)
+                    }, onOpenVideo)
                     2 -> FruitSwapMiniApp(onOpenVideo)
+                  }
                 }
             }
         }
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
+@OptIn(ExperimentalLayoutApi::class, ExperimentalMaterial3Api::class)
 @Composable
 private fun FoodWeightMiniApp(
     currentTarget: Target?,
     onOpenVideo: (String) -> Unit,
 ) {
     var selectedIdx by rememberSaveable { mutableIntStateOf(0) }
+    var menuOpen by remember { mutableStateOf(false) }
     val preset = FOOD_RATE_PRESETS[selectedIdx]
-    var targetNutrientText by rememberSaveable {
-        mutableStateOf(
-            currentTarget?.quotas?.carbs?.multiply(BigDecimal("0.35"))?.setScale(0, HALF_UP)?.toPlainString() ?: "60"
-        )
-    }
+    var targetNutrientText by rememberSaveable(preset.nutrient) { mutableStateOf("") }
+    var rateText by rememberSaveable(selectedIdx) { mutableStateOf(preset.ratePercent.toString()) }
+    var editRate by rememberSaveable { mutableStateOf(false) }
     val grams = decimal(targetNutrientText)
+    val rate = decimal(rateText)?.takeIf { it > BigDecimal.ZERO && it <= BigDecimal("100") }
 
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-            FOOD_RATE_PRESETS.forEachIndexed { idx, p ->
-                FilterChip(
-                    selected = idx == selectedIdx,
-                    onClick = { selectedIdx = idx },
-                    label = { Text("${p.name} ${p.ratePercent}%") },
-                )
-            }
-        }
-        Row(
-            verticalAlignment = Alignment.CenterVertically,
-            horizontalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
-            OutlinedTextField(
-                value = targetNutrientText,
-                onValueChange = { targetNutrientText = it },
-                label = { Text("本餐目标${preset.nutrient} (g)") },
-                singleLine = true,
-                modifier = Modifier.weight(1f),
-            )
-            if (currentTarget != null) {
-                AssistChip(
-                    onClick = {
-                        val base = if (preset.nutrient == "碳水") currentTarget.quotas.carbs * BigDecimal("0.35")
-                        else currentTarget.quotas.protein * BigDecimal("0.30")
-                        targetNutrientText = base.setScale(0, HALF_UP).toPlainString()
-                    },
-                    label = { Text("代入练后餐") },
-                )
-            }
-        }
-        if (grams != null && grams.signum() > 0) {
-            val foodWeight = (grams * BigDecimal("100")).divide(preset.ratePercent.toBigDecimal(), 0, HALF_UP)
-            Surface(
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = "需要吃 ${preset.name} ≈ ${foodWeight.toPlainString()} g",
-                        style = MaterialTheme.typography.titleMedium,
-                        fontWeight = FontWeight.Bold,
-                        color = MaterialTheme.colorScheme.onPrimaryContainer,
-                    )
-                    Text(
-                        text = "公式：${grams.display()} g ÷ ${preset.ratePercent}% = ${foodWeight.toPlainString()} g",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Text("选食物，填想获得的${preset.nutrient}克数。结果会自动更新。", style = MaterialTheme.typography.bodyMedium)
+        ExposedDropdownMenuBox(expanded = menuOpen, onExpandedChange = { menuOpen = it }) {
+            OutlinedTextField(value = preset.name, onValueChange = {}, readOnly = true,
+                label = { Text("食物") }, trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(menuOpen) },
+                modifier = Modifier.menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable).fillMaxWidth())
+            ExposedDropdownMenu(expanded = menuOpen, onDismissRequest = { menuOpen = false }) {
+                FOOD_RATE_PRESETS.forEachIndexed { index, food ->
+                    DropdownMenuItem(text = { Text(food.name) }, onClick = { selectedIdx = index; menuOpen = false })
                 }
             }
         }
+        CalculatorNumberField(targetNutrientText, { targetNutrientText = it }, "目标${preset.nutrient}（g）",
+            isError = targetNutrientText.isNotBlank() && grams == null)
+        if (currentTarget != null) {
+            val fraction = if (preset.nutrient == "碳水") BigDecimal("0.35") else BigDecimal("0.30")
+            TextButton(onClick = {
+                val quota = if (preset.nutrient == "碳水") currentTarget.quotas.carbs else currentTarget.quotas.protein
+                targetNutrientText = (quota * fraction).setScale(0, HALF_UP).toPlainString()
+            }) { Text("代入当日${preset.nutrient}配额的 %${fraction.movePointRight(2).display(0)}") }
+        }
+        TextButton(onClick = { editRate = !editRate }) {
+            Text(if (editRate) "收起营养率" else "${preset.nutrient}率 %${rate?.display() ?: "—"} · 修改")
+        }
+        if (editRate || rate == null) {
+            CalculatorNumberField(rateText, { rateText = it }, "每 100 g 食物含${preset.nutrient}（g）",
+                isError = rate == null, hint = "可按包装修改，生重与熟重请保持一致")
+        }
+        if (grams != null && rate != null) {
+            CalculatorResult("约 ${ReferenceCalculators.foodWeight(grams, rate).display()} g ${preset.name}",
+                "提供约 ${grams.display()} g ${preset.nutrient}，按每 100 g 含 ${rate.display()} g 换算")
+        }
+        CalculatorDisclosure("营养率按原表给出常见值，可按包装修改。选择对应的生重或熟重数据，换算只计算指定营养素，记餐时仍计入整顿饭。")
         TextButton(onClick = { onOpenVideo("${SongSongKnowledgeBase.V1_BASE}?t=1390") }) {
-            Text("▶ 看松松 23:10 营养率原片讲解 ↗")
+            Text("查看原片 · 23:10 ↗")
         }
     }
 }
 
+@OptIn(ExperimentalMaterial3Api::class)
 @Composable
 private fun HeartRateCardioMiniApp(
     latestWeightKg: BigDecimal?,
+    applyToDraft: Boolean,
     onApplyWeeklyCardio: (BigDecimal) -> Unit,
     onOpenVideo: (String) -> Unit,
 ) {
     var weightText by rememberSaveable(latestWeightKg) { mutableStateOf((latestWeightKg ?: BigDecimal("68")).display()) }
     var restHrText by rememberSaveable { mutableStateOf("65") }
     var activeHrText by rememberSaveable { mutableStateOf("125") }
-    var hoursPerWeekText by rememberSaveable { mutableStateOf("2") }
-
-    val w = decimal(weightText)?.takeIf { it.signum() > 0 }
-    val rHr = decimal(restHrText)?.takeIf { it > BigDecimal("35") }
-    val aHr = decimal(activeHrText)?.takeIf { it > BigDecimal("60") }
-    val hrs = decimal(hoursPerWeekText)?.coerceAtLeast(BigDecimal.ZERO) ?: BigDecimal.ZERO
-
-    val result = remember(w, rHr, aHr, hrs) {
-        if (w != null && rHr != null && aHr != null) {
-            val perKg = (aHr.divide(rHr, 4, HALF_UP) * BigDecimal("6.4") - BigDecimal("6.2"))
-                .coerceAtLeast(BigDecimal.ZERO)
-            val adjFactor = when {
-                w >= BigDecimal("120") -> BigDecimal("0.86")
-                w >= BigDecimal("115") -> BigDecimal("0.88")
-                w >= BigDecimal("110") -> BigDecimal("0.90")
-                w >= BigDecimal("105") -> BigDecimal("0.92")
-                w >= BigDecimal("100") -> BigDecimal("0.94")
-                w >= BigDecimal("95") -> BigDecimal("0.96")
-                w >= BigDecimal("90") -> BigDecimal("0.98")
-                else -> BigDecimal.ONE
-            }
-            val perHour = (perKg * w * adjFactor).divide(BigDecimal.TEN, 0, HALF_UP) * BigDecimal.TEN
-            val weekly = (perHour * hrs).setScale(0, HALF_UP)
-            val daily = weekly.divide(BigDecimal("7"), 0, HALF_UP)
-            Triple(perHour, weekly, daily)
-        } else null
+    var minutesText by rememberSaveable { mutableStateOf("120") }
+    var confirming by rememberSaveable { mutableStateOf(false) }
+    var useHeartRate by rememberSaveable { mutableStateOf(false) }
+    var activityIndex by rememberSaveable { mutableIntStateOf(0) }
+    var activityMenuOpen by remember { mutableStateOf(false) }
+    val activity = ReferenceCalculators.activities[activityIndex]
+    val weight = decimal(weightText)?.takeIf { it.signum() > 0 }
+    val resting = decimal(restHrText)?.takeIf { it.signum() > 0 }
+    val active = decimal(activeHrText)?.takeIf { resting != null && it > resting }
+    val minutes = decimal(minutesText)?.takeIf { it <= BigDecimal("10080") }
+    val result = when {
+        weight == null || minutes == null -> null
+        !useHeartRate -> ReferenceCalculators.metCardio(weight, activity.met, minutes)
+        resting != null && active != null -> ReferenceCalculators.heartRateCardio(weight, resting, active, minutes)
+        else -> null
     }
 
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(weightText, { weightText = it }, label = { Text("体重(kg)") }, singleLine = true, modifier = Modifier.weight(1f))
-            OutlinedTextField(restHrText, { restHrText = it }, label = { Text("静息心率") }, singleLine = true, modifier = Modifier.weight(1f))
-        }
-        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            OutlinedTextField(activeHrText, { activeHrText = it }, label = { Text("运动心率") }, singleLine = true, modifier = Modifier.weight(1f))
-            OutlinedTextField(hoursPerWeekText, { hoursPerWeekText = it }, label = { Text("每周小时") }, singleLine = true, modifier = Modifier.weight(1f))
-        }
-        if (result != null) {
-            val (perHour, weekly, daily) = result
-            val extraRice = (daily * BigDecimal("80")).divide(BigDecimal("100"), 0, HALF_UP)
-            Surface(
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text(
-                        text = "每小时约 ${perHour.toPlainString()} kcal · 每周 ${weekly.toPlainString()} kcal → 每日平摊 ${daily.toPlainString()} kcal",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Text(
-                        text = "相当于每天可多吃约 ${extraRice.toPlainString()}g 熟米饭或等量熟瘦肉（减脂推荐心率 ~120）",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Button(
-                            onClick = { onApplyWeeklyCardio(weekly) },
-                            shape = CircleShape,
-                            contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
-                        ) { Text("同步到我的每周有氧") }
-                        TextButton(onClick = { onOpenVideo("${SongSongKnowledgeBase.V1_BASE}?t=668") }) {
-                            Text("▶ 有氧决策 11:08")
-                        }
-                    }
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Text(if (useHeartRate) "按原表心率近似式对照估算。" else "选运动、填每周时长，估算这周额外消耗。", style = MaterialTheme.typography.bodyMedium)
+        if (!useHeartRate) ExposedDropdownMenuBox(expanded = activityMenuOpen, onExpandedChange = { activityMenuOpen = it }) {
+            OutlinedTextField(value = activity.label, onValueChange = {}, readOnly = true,
+                label = { Text("运动项目") }, trailingIcon = { ExposedDropdownMenuDefaults.TrailingIcon(activityMenuOpen) },
+                modifier = Modifier.menuAnchor(ExposedDropdownMenuAnchorType.PrimaryNotEditable).fillMaxWidth())
+            ExposedDropdownMenu(expanded = activityMenuOpen, onDismissRequest = { activityMenuOpen = false }) {
+                ReferenceCalculators.activities.forEachIndexed { index, candidate ->
+                    DropdownMenuItem(text = { Text(candidate.label) }, onClick = { activityIndex = index; activityMenuOpen = false })
                 }
             }
         }
+        CalculatorNumberField(weightText, { weightText = it }, "体重（kg）", isError = weight == null)
+        if (useHeartRate) Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            CalculatorNumberField(restHrText, { restHrText = it }, "静息心率", modifier = Modifier.weight(1f), isError = resting == null)
+            CalculatorNumberField(activeHrText, { activeHrText = it }, "运动平均心率", modifier = Modifier.weight(1f), isError = active == null)
+        }
+        if (useHeartRate && active == null && activeHrText.isNotBlank()) Text("运动平均心率应高于静息心率。", color = MaterialTheme.colorScheme.error)
+        CalculatorNumberField(minutesText, { minutesText = it }, "每周运动总时长（分钟）", isError = minutes == null,
+            hint = "例如每次 30 分钟、每周 4 次，填 120")
+        if (result != null) {
+            CalculatorResult("${if (useHeartRate) "原表每周约" else "每周新增约"} ${result.weeklyKcal.display(0)} kcal",
+                "每小时约 ${result.hourlyKcal.display(0)} kcal · 日均约 ${result.dailyKcal.display(0)} kcal")
+            Button(onClick = { if (applyToDraft) onApplyWeeklyCardio(result.weeklyKcal) else confirming = true },
+                modifier = Modifier.fillMaxWidth().heightIn(min = 48.dp)) { Text(if (applyToDraft) "填入设置草稿" else "使用这份有氧预估") }
+            if (confirming) {
+                AlertDialog(onDismissRequest = { confirming = false }, title = { Text("更新每周有氧预估？") },
+                    text = { Text("从今天起使用每周 ${result.weeklyKcal.display(0)} kcal 的预估。历史日记和手动目标保持不变，已安排的下周计划另行调整。") },
+                    confirmButton = { TextButton(onClick = { confirming = false; onApplyWeeklyCardio(result.weeklyKcal) }) { Text("确认使用") } },
+                    dismissButton = { TextButton(onClick = { confirming = false }) { Text("取消") } })
+            }
+        }
+        TextButton(onClick = { useHeartRate = !useHeartRate }) { Text(if (useHeartRate) "改用运动项目估算" else "对照原表心率法") }
+        CalculatorDisclosure(if (useHeartRate) "原表心率式属于来源对照，未证明能准确预测所有人的消耗，每小时取整到十位。原表未明确区分总消耗与净消耗，结果不与项目法混加。心率受体能、环境与药物影响，不用于设定训练心率；50–120 kg 以外属于外推。"
+            else "采用 2024 成人身体活动汇编的 MET 值，以 (MET−1)×体重×小时估计高于静息的新增消耗，再按 7 天分摊。已扣除 1 MET 静息基线，仍需避免重复计入日常活动。成人表主要适用于 19–59 岁，老年人和特殊人群需结合相应资料或个体测量。所有结果均为群体估计。")
+        TextButton(onClick = { onOpenVideo("${SongSongKnowledgeBase.V1_BASE}?t=820") }) { Text("原表估算方法 · 13:40 ↗") }
     }
 }
 
@@ -273,53 +226,79 @@ private fun HeartRateCardioMiniApp(
 @Composable
 private fun FruitSwapMiniApp(onOpenVideo: (String) -> Unit) {
     val fruits = listOf(
-        "西瓜/草莓/蜜瓜 (7%)" to 7,
-        "橙/柚/桃/葡萄/菠萝 (10%)" to 10,
-        "梨/蓝莓/猕猴桃 (14%)" to 14,
-        "香蕉/榴莲/菠萝蜜 (28%)" to 28,
+        "西瓜、草莓" to 7,
+        "橙、柚、桃" to 10,
+        "梨、蓝莓、猕猴桃" to 14,
+        "香蕉、榴莲、菠萝蜜" to 28,
     )
     var fruitIdx by rememberSaveable { mutableIntStateOf(1) }
-    var fruitGramText by rememberSaveable { mutableStateOf("200") }
-    val fg = decimal(fruitGramText)
-    val rate = fruits[fruitIdx].second
+    var fruitGramText by rememberSaveable { mutableStateOf("") }
+    var rateText by rememberSaveable(fruitIdx) { mutableStateOf(fruits[fruitIdx].second.toString()) }
+    var editRate by rememberSaveable { mutableStateOf(false) }
+    val fruitGrams = decimal(fruitGramText)
+    val rate = decimal(rateText)?.takeIf { it <= BigDecimal("100") }
 
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+    Column(verticalArrangement = Arrangement.spacedBy(14.dp)) {
+        Text("输入果肉重量，看看含多少碳水、与多少米饭相当。", style = MaterialTheme.typography.bodyMedium)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-            fruits.forEachIndexed { i, (label, _) ->
-                FilterChip(selected = fruitIdx == i, onClick = { fruitIdx = i }, label = { Text(label) })
+            fruits.forEachIndexed { index, (label, _) ->
+                FilterChip(selected = fruitIdx == index, onClick = { fruitIdx = index }, label = { Text(label) })
             }
         }
-        OutlinedTextField(
-            value = fruitGramText,
-            onValueChange = { fruitGramText = it },
-            label = { Text("吃下的去皮果肉重量 (g)") },
-            singleLine = true,
-            modifier = Modifier.fillMaxWidth(),
-        )
-        if (fg != null && fg.signum() > 0) {
-            val fruitCarb = (fg * rate.toBigDecimal()).divide(BigDecimal("100"), 1, HALF_UP)
-            val riceLess = (fruitCarb * BigDecimal("3")).setScale(0, HALF_UP)
-            Surface(
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
-                    Text(
-                        text = "含碳水 ≈ ${fruitCarb.display()} g → 正餐少吃约 ${riceLess.toPlainString()} g 熟米饭",
-                        style = MaterialTheme.typography.bodyMedium,
-                        fontWeight = FontWeight.Bold,
-                    )
-                    Text(
-                        text = "口诀：每吃 10g 水果碳水 = 少吃 30g 熟米饭（水果仅作调节，不替代主食）",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-            }
+        CalculatorNumberField(fruitGramText, { fruitGramText = it }, "去皮去核后的果肉（g）", isError = fruitGramText.isNotBlank() && fruitGrams == null)
+        TextButton(onClick = { editRate = !editRate }) {
+            Text(if (editRate) "收起营养率" else "碳水率 %${rate?.display() ?: "—"} · 修改")
         }
+        if (editRate || rate == null) {
+            CalculatorNumberField(rateText, { rateText = it }, "每 100 g 果肉含碳水（g）", isError = rate == null,
+                hint = "可按食品标签或常用数据库修改")
+        }
+        if (fruitGrams != null && rate != null) {
+            val carbs = ReferenceCalculators.fruitCarbs(fruitGrams, rate)
+            CalculatorResult("约 ${carbs.display()} g 碳水",
+                "与约 ${ReferenceCalculators.foodWeight(carbs, BigDecimal("30")).display()} g 熟米饭的碳水相当（米饭按每 100 g 含 30 g 碳水）")
+        }
+        CalculatorDisclosure("水果预设来自原表的粗略分类，品种与成熟度会影响数值。米饭按碳水率 30% 换算，营养价值与水果不同。结果用于比较份量，不要求吃水果后固定扣主食。")
         TextButton(onClick = { onOpenVideo("${SongSongKnowledgeBase.V1_BASE}?t=1896") }) {
-            Text("▶ 看松松 31:36 水果置换原片 ↗")
+            Text("查看原片 · 31:36 ↗")
+        }
+    }
+}
+
+@Composable
+private fun CalculatorDisclosure(text: String) {
+    var expanded by rememberSaveable { mutableStateOf(false) }
+    Column {
+        TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "收起说明" else "ⓘ 计算说明") }
+        if (expanded) Text(text, style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+    }
+}
+
+@Composable
+private fun CalculatorNumberField(
+    value: String,
+    onChange: (String) -> Unit,
+    label: String,
+    modifier: Modifier = Modifier,
+    isError: Boolean = false,
+    hint: String? = null,
+) {
+    OutlinedTextField(value = value, onValueChange = onChange, label = { Text(label) }, singleLine = true,
+        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), isError = isError,
+        supportingText = if (hint == null) null else { { Text(hint) } }, modifier = modifier.fillMaxWidth())
+}
+
+@Composable
+private fun CalculatorResult(title: String, detail: String) {
+    val clipboard = LocalClipboardManager.current
+    var copied by remember(title, detail) { mutableStateOf(false) }
+    Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = RoundedCornerShape(16.dp)) {
+        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            Text(title, style = MaterialTheme.typography.titleLarge, color = MaterialTheme.colorScheme.onPrimaryContainer)
+            Text(detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onPrimaryContainer)
+            TextButton(onClick = { clipboard.setText(AnnotatedString("$title\n$detail")); copied = true }) {
+                Text(if (copied) "已复制" else "复制结果")
+            }
         }
     }
 }
@@ -365,17 +344,16 @@ fun MealSlotCardsDeck(
             }
 
             slotCards.forEach { card ->
+                var detailsExpanded by rememberSaveable(dayLabel, card.title) { mutableStateOf(false) }
                 Surface(
                     color = MaterialTheme.colorScheme.surface,
                     shape = RoundedCornerShape(16.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Row(
+                        FlowRow(
                             Modifier.fillMaxWidth(),
-                            horizontalArrangement = Arrangement.SpaceBetween,
-                            verticalAlignment = Alignment.CenterVertically,
+                            horizontalArrangement = Arrangement.spacedBy(8.dp),
                         ) {
                             Text(
                                 text = card.title,
@@ -429,7 +407,10 @@ fun MealSlotCardsDeck(
                             }
                         }
 
-                        if (card.carbOptions.isNotBlank()) {
+                        TextButton(onClick = { detailsExpanded = !detailsExpanded }) {
+                            Text(if (detailsExpanded) "收起食物与原表提示" else "食物选择与原表提示")
+                        }
+                        if (detailsExpanded && card.carbOptions.isNotBlank()) {
                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text("🍚 主食任选其一", style = MaterialTheme.typography.labelMedium, color = ext.carbsDeep, fontWeight = FontWeight.Bold)
                                 RichMarkdownText(
@@ -439,7 +420,7 @@ fun MealSlotCardsDeck(
                                 )
                             }
                         }
-                        if (card.proteinOptions.isNotBlank()) {
+                        if (detailsExpanded && card.proteinOptions.isNotBlank()) {
                             Column(verticalArrangement = Arrangement.spacedBy(2.dp)) {
                                 Text("🍗 蛋白质任选其一", style = MaterialTheme.typography.labelMedium, color = ext.proteinDeep, fontWeight = FontWeight.Bold)
                                 RichMarkdownText(
@@ -449,13 +430,14 @@ fun MealSlotCardsDeck(
                                 )
                             }
                         }
-                        if (card.tips.isNotEmpty() || card.extraNotes.isNotEmpty()) {
+                        if (detailsExpanded && (card.tips.isNotEmpty() || card.extraNotes.isNotEmpty())) {
                             Surface(
                                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                                 shape = RoundedCornerShape(10.dp),
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                                    Text("原表提示仅供对照，当前说明见页面顶部。", style = MaterialTheme.typography.labelMedium)
                                     (card.tips + card.extraNotes).forEach { tip ->
                                         RichMarkdownText(
                                             text = "💡 $tip",

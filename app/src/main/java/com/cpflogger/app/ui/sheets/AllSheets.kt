@@ -18,6 +18,9 @@ import com.cpflogger.app.data.ImportConflictItem
 import com.cpflogger.app.domain.*
 import com.cpflogger.app.domain.Target
 import com.cpflogger.app.ui.components.ScoreRow
+import com.cpflogger.app.ui.components.VitaminHintRow
+import com.cpflogger.app.ui.components.EnergyFormulaFields
+import com.cpflogger.app.ui.components.LowEnergyTargetNote
 import com.cpflogger.app.ui.theme.LocalCpfColors
 import java.math.BigDecimal
 import java.time.LocalDate
@@ -34,6 +37,10 @@ data class SetupDraft(
     val trainingLevel: TrainingLevel,
     val cardioText: String,
     val factorText: String,
+    val deficitText: String = "20",
+    val surplusText: String = "5",
+    val bmrMethod: BmrMethod = BmrMethod.MIFFLIN_ST_JEOR,
+    val leanMassText: String = "",
 ) : java.io.Serializable {
     companion object {
         fun from(existingPlan: PlanEntry?, existingBody: BodyProfile?) = SetupDraft(
@@ -46,6 +53,10 @@ data class SetupDraft(
             trainingLevel = existingPlan?.trainingLevel ?: TrainingLevel.INTERMEDIATE,
             cardioText = (existingPlan?.weeklyCardioKcal ?: BigDecimal.ZERO).display(0),
             factorText = (existingPlan?.factorFor() ?: BigDecimal("1.20")).display(2),
+            deficitText = (existingPlan?.cuttingDeficitPercent ?: BigDecimal("20")).display(),
+            surplusText = (existingPlan?.bulkingSurplusPercent ?: BigDecimal("5")).display(),
+            bmrMethod = existingPlan?.bmrMethod ?: BmrMethod.MIFFLIN_ST_JEOR,
+            leanMassText = existingPlan?.leanMassKg?.display().orEmpty(),
         )
     }
 }
@@ -67,12 +78,15 @@ fun QuickSetupBottomSheet(
     val age = ageText.trim().toIntOrNull()?.takeIf { it in 10..100 }
     val cardio = decimal(cardioText)?.coerceAtLeast(BigDecimal.ZERO) ?: BigDecimal.ZERO
     val factor = decimal(factorText)?.takeIf { it > BigDecimal.ZERO && it <= BigDecimal("3") }
+    val deficit = decimal(draft.deficitText)?.takeIf { it >= BigDecimal.ZERO && it < BigDecimal("100") }
+    val surplus = decimal(draft.surplusText)?.takeIf { it >= BigDecimal.ZERO }
+    var advanced by rememberSaveable { mutableStateOf(false) }
 
     val bmiPreview = remember(heightCm, weightKg) {
         if (heightCm != null && weightKg != null) BodyProfile(heightCm, weightKg, LocalDate.now()) else null
     }
-    val formulaOutcome = remember(gender, age, heightCm, weightKg, phase, hasLifting, trainingLevel, cardio) {
-        if (age != null && heightCm != null && weightKg != null) {
+    val formulaOutcome = remember(gender, age, heightCm, weightKg, phase, hasLifting, trainingLevel, cardio, deficit, surplus, draft.bmrMethod, draft.leanMassText) {
+        if (age != null && heightCm != null && weightKg != null && deficit != null && surplus != null) {
             SongSongFormulaEngine.calculate(
                 gender = gender,
                 age = age,
@@ -82,6 +96,10 @@ fun QuickSetupBottomSheet(
                 hasLifting = hasLifting,
                 trainingLevel = trainingLevel,
                 weeklyCardioKcal = cardio,
+                cuttingDeficitPercent = deficit,
+                bulkingSurplusPercent = surplus,
+                bmrMethod = draft.bmrMethod,
+                leanMassKg = decimal(draft.leanMassText),
             )
         } else null
     }
@@ -108,12 +126,12 @@ fun QuickSetupBottomSheet(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text(
-                    text = "⚡ 一键设置身体资料与每日配额",
+                    text = "设置每日目标",
                 style = MaterialTheme.typography.titleLarge,
                 fontWeight = FontWeight.Bold,
             )
             Text(
-                text = "填好身高体重和阶段，自动按好人松松套表算出基础代谢、每日热量与碳蛋脂配额，30 秒全部配齐。各项旁均可一键跳原文档和公式说明。",
+                text = "填好身体资料，按基础代谢和活动消耗估算每日目标。",
                 style = MaterialTheme.typography.bodyMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -149,11 +167,6 @@ fun QuickSetupBottomSheet(
                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
                     ) { Text("BMI怎么看？↗", style = MaterialTheme.typography.labelMedium) }
                 }
-                Text(
-                    text = "💡 松松建议：减脂到男 BMI 22–23 / 女 20–21 即可转增肌；增肌到男 23–25 / 女 21–23 转减脂。",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
             }
             Row(
                 Modifier.fillMaxWidth(),
@@ -211,6 +224,22 @@ fun QuickSetupBottomSheet(
                 }
             }
 
+            OutlinedTextField(
+                value = if (phase == Phase.CUTTING) draft.deficitText else draft.surplusText,
+                onValueChange = { onDraftChange(if (phase == Phase.CUTTING) draft.copy(deficitText = it) else draft.copy(surplusText = it)) },
+                label = { Text(if (phase == Phase.CUTTING) "每日热量缺口 (%)" else "每日热量盈余 (%)") },
+                supportingText = { Text(if (phase == Phase.CUTTING) "默认 20%，相对于估计维持消耗" else "默认 5%，相对于估计维持消耗") },
+                isError = if (phase == Phase.CUTTING) deficit == null else surplus == null,
+                singleLine = true,
+                modifier = Modifier.fillMaxWidth(),
+            )
+
+            EnergyFormulaFields(draft.bmrMethod, draft.leanMassText,
+                { onDraftChange(draft.copy(bmrMethod = it)) }, { onDraftChange(draft.copy(leanMassText = it)) },
+                { onOpenReference("好人松松/计算依据/公式与口径对照.md", "formula-choice") })
+            TextButton(onClick = { advanced = !advanced }) { Text(if (advanced) "收起有氧与估餐设置" else "有氧与估餐设置") }
+            if (advanced) {
+
             // Cardio input + Direct jump to Sheet 16 Cardio Table + Weight-aware scientific guidance!
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -234,7 +263,7 @@ fun QuickSetupBottomSheet(
                             onClick = { onOpenReference("好人松松/有氧/16-有氧热量消耗.md", CARDIO_TOOL_ANCHOR) },
                             shape = CircleShape,
                         ) {
-                            Text("心率有氧速算")
+                            Text("有氧预估工具")
                         }
                     }
                     Text(
@@ -270,10 +299,11 @@ fun QuickSetupBottomSheet(
                 }
             }
             Text(
-                text = "💡 双标水研究显示定量饮食平均少报 ~19%；整餐估算推荐 ×1.20，自己称重可单餐点原值 ×1.00。",
+                text = "想给估餐留余量时可以上调，称重或包装数据可按原值。系数只影响新记的餐。",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
+            }
             // Live Formula Preview Box
             Surface(
                 color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
@@ -284,7 +314,7 @@ fun QuickSetupBottomSheet(
                     when (val out = formulaOutcome) {
                         is FormulaOutcome.Success -> {
                             Text(
-                                text = "📊 自动推荐结果预览（BMR ${out.bmr.display(0)} · 日常消耗 ${out.dailyNonExercise.display(0)} kcal）",
+                                text = "每日目标预览",
                                 style = MaterialTheme.typography.labelLarge,
                                 fontWeight = FontWeight.Bold,
                                 color = MaterialTheme.colorScheme.onPrimaryContainer,
@@ -293,29 +323,28 @@ fun QuickSetupBottomSheet(
                                 val t = out.trainingTarget
                                 val r = out.restTarget
                                 Text(
-                                    text = "• 力训日：${t.kcal.display(0)} kcal · 碳 ${t.quotas.carbs.display()}g / 蛋 ${t.quotas.protein.display()}g / 脂 ${t.quotas.fat.display()}g（供能比 ${t.ratioDisplay}）",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                )
-                                Text(
-                                    text = "• 休息日：${r.kcal.display(0)} kcal · 碳 ${r.quotas.carbs.display()}g / 蛋 ${r.quotas.protein.display()}g / 脂 ${r.quotas.fat.display()}g（供能比 ${r.ratioDisplay}）",
+                                    text = "力训日 ${t.kcal.display(0)} kcal · 休息日 ${r.kcal.display(0)} kcal",
                                     style = MaterialTheme.typography.bodyMedium,
                                 )
                             } else {
                                 val d = out.noLiftTarget
                                 Text(
-                                    text = "• 每日目标：${d.kcal.display(0)} kcal · 碳 ${d.quotas.carbs.display()}g / 蛋 ${d.quotas.protein.display()}g / 脂 ${d.quotas.fat.display()}g（供能比 ${d.ratioDisplay}）",
+                                    text = "每日 ${d.kcal.display(0)} kcal",
                                     style = MaterialTheme.typography.bodyMedium,
                                 )
                             }
+                            Text("基础代谢 ${out.bmr.display(0)} kcal，目标已包含设置的缺口或盈余。",
+                                style = MaterialTheme.typography.bodyMedium)
+                            LowEnergyTargetNote(if (hasLifting) minOf(out.trainingTarget.kcal, out.restTarget.kcal) else out.noLiftTarget.kcal) {
+                                onOpenReference("好人松松/计算依据/公式与口径对照.md", "reading-notes")
+                            }
+                            Text("每周有氧预估均摊到每天，周末可复盘并调整下周。本周已保存目标保持原样。",
+                                style = MaterialTheme.typography.bodyMedium)
                             FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 TextButton(
                                     onClick = { onOpenReference("好人松松/计算依据/公式与口径对照.md", "bmr-tdee") },
                                     contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
                                 ) { Text("📐 看 BMR/配额公式 ↗", style = MaterialTheme.typography.labelMedium) }
-                                TextButton(
-                                    onClick = { onOpenReference("好人松松/导读/视频精华与时间戳索引.md", "v1-tool") },
-                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                                ) { Text("🎬 视频要点索引 ↗", style = MaterialTheme.typography.labelMedium) }
                             }
                         }
                         is FormulaOutcome.QuotaConflict -> {
@@ -344,14 +373,19 @@ fun QuickSetupBottomSheet(
                         hasLifting = hasLifting,
                         trainingLevel = trainingLevel,
                         weeklyCardioKcal = cardio,
+                        weeklyCardioMinutes = existingPlan?.weeklyCardioMinutes?.takeIf { cardio.compareTo(existingPlan.weeklyCardioKcal) == 0 },
                         targetMode = TargetMode.FORMULA_RECOMMENDED,
                         cuttingFactor = if (phase == Phase.CUTTING) factor!! else (existingPlan?.cuttingFactor ?: BigDecimal("1.20")),
                         bulkingFactor = if (phase == Phase.BULKING) factor!! else (existingPlan?.bulkingFactor ?: BigDecimal("1.20")),
-                        cuttingFactorConfirmed = true,
+                        cuttingDeficitPercent = deficit!!,
+                        bulkingSurplusPercent = surplus!!,
+                        cuttingFactorConfirmed = phase == Phase.CUTTING || (existingPlan?.cuttingFactorConfirmed == true),
                         bulkingFactorConfirmed = phase == Phase.BULKING || (existingPlan?.bulkingFactorConfirmed == true),
                         trainingTarget = out.trainingTarget,
                         restTarget = out.restTarget,
                         noLiftTarget = out.noLiftTarget,
+                        bmrMethod = draft.bmrMethod,
+                        leanMassKg = decimal(draft.leanMassText),
                     )
                     onSavePlan(plan)
                 },
@@ -535,6 +569,7 @@ fun MealInputBottomSheet(
                                 if (diagnosis.extras.scores.isNotEmpty()) {
                                     ScoreRow(diagnosis.extras.scores)
                                 }
+                                diagnosis.extras.vitaminHints?.let { VitaminHintRow(it) }
                             }
                         }
                         is ParseMealResult.NeedsCorrection -> {
@@ -778,7 +813,7 @@ fun EditDayTargetSheet(
                     FilterChip(
                         selected = useFormulaSplit,
                         onClick = { useFormulaSplit = true },
-                        label = { Text("按松松公式保底脂肪分配") },
+                        label = { Text("按松松方案固定脂肪分配") },
                     )
                     FilterChip(
                         selected = !useFormulaSplit,

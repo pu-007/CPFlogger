@@ -18,6 +18,8 @@ import androidx.compose.ui.unit.dp
 import com.cpflogger.app.domain.*
 import com.cpflogger.app.domain.Target
 import com.cpflogger.app.ui.theme.LocalCpfColors
+import com.cpflogger.app.ui.components.EnergyFormulaFields
+import com.cpflogger.app.ui.components.LowEnergyTargetNote
 import java.math.BigDecimal
 import java.time.LocalDate
 import java.time.LocalTime
@@ -61,6 +63,8 @@ fun SettingsScreen(
     var targetMode by rememberSaveable(activePlan?.id) { mutableStateOf(activePlan?.targetMode ?: TargetMode.FORMULA_RECOMMENDED) }
     var cutDeficitText by rememberSaveable(activePlan?.id) { mutableStateOf((activePlan?.cuttingDeficitPercent ?: BigDecimal("20")).display()) }
     var bulkSurplusText by rememberSaveable(activePlan?.id) { mutableStateOf((activePlan?.bulkingSurplusPercent ?: BigDecimal("5")).display()) }
+    var bmrMethod by rememberSaveable(activePlan?.id) { mutableStateOf(activePlan?.bmrMethod ?: BmrMethod.MIFFLIN_ST_JEOR) }
+    var leanMassText by rememberSaveable(activePlan?.id) { mutableStateOf(activePlan?.leanMassKg?.display().orEmpty()) }
 
     var manualTrainKcal by rememberSaveable(activePlan?.id) { mutableStateOf((activePlan?.trainingTarget?.kcal ?: BigDecimal("2000")).display(0)) }
     var manualRestKcal by rememberSaveable(activePlan?.id) { mutableStateOf((activePlan?.restTarget?.kcal ?: BigDecimal("1800")).display(0)) }
@@ -85,11 +89,13 @@ fun SettingsScreen(
     val cardio = decimal(cardioText)?.coerceAtLeast(BigDecimal.ZERO) ?: BigDecimal.ZERO
     val cutDef = decimal(cutDeficitText) ?: BigDecimal("20")
     val bulkSur = decimal(bulkSurplusText) ?: BigDecimal("5")
+    val validEnergyPercentages = decimal(cutDeficitText)?.let { it >= BigDecimal.ZERO && it < BigDecimal("100") } == true &&
+        decimal(bulkSurplusText)?.let { it >= BigDecimal.ZERO } == true
     val cutFactor = decimal(cutFactorText)?.takeIf { it.signum() > 0 } ?: BigDecimal("1.20")
     val bulkFactor = decimal(bulkFactorText)?.takeIf { it.signum() > 0 } ?: BigDecimal("1.20")
 
-    val formulaPreview = remember(gender, age, heightCm, weightKg, phase, hasLifting, trainingLevel, cardio, cutDef, bulkSur) {
-        if (age != null && heightCm != null && weightKg != null) {
+    val formulaPreview = remember(gender, age, heightCm, weightKg, phase, hasLifting, trainingLevel, cardio, cutDef, bulkSur, validEnergyPercentages, bmrMethod, leanMassText) {
+        if (age != null && heightCm != null && weightKg != null && validEnergyPercentages) {
             SongSongFormulaEngine.calculate(
                 gender = gender,
                 age = age,
@@ -101,6 +107,8 @@ fun SettingsScreen(
                 weeklyCardioKcal = cardio,
                 cuttingDeficitPercent = cutDef,
                 bulkingSurplusPercent = bulkSur,
+                bmrMethod = bmrMethod,
+                leanMassKg = decimal(leanMassText),
             )
         } else null
     }
@@ -174,10 +182,10 @@ fun SettingsScreen(
                     TextButton(
                         onClick = { onOpenReference("好人松松/计算依据/公式与口径对照.md", "bmi") },
                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                    ) { Text("BMI转阶段线 ↗", style = MaterialTheme.typography.labelMedium) }
+                    ) { Text("ⓘ BMI 说明", style = MaterialTheme.typography.labelMedium) }
                 }
                 Text(
-                    text = "💡 松松建议：男 BMI 22–23 / 女 20–21 即可停减脂转增肌；增肌至男 23–25 / 女 21–23 转减脂。",
+                    text = "结合腰围、训练表现和长期变化选择阶段。",
                     style = MaterialTheme.typography.labelMedium,
                     color = MaterialTheme.colorScheme.onSurfaceVariant,
                 )
@@ -276,7 +284,7 @@ fun SettingsScreen(
                 }
             }
             Text(
-                text = "填入后自动除以 7 平摊到每天（当前约 ${(cardio.divide(BigDecimal("7"), 0, java.math.RoundingMode.HALF_UP)).toPlainString()} kcal/天）。${SongSongKnowledgeBase.cardioGuidanceFor(phase, weightKg)}",
+                text = "每周预估除以 7 分摊到每天，当前约 ${cardio.divide(BigDecimal("7"), 0, java.math.RoundingMode.HALF_UP)} kcal/天。周末可在日记里复盘实际量并调整下周。手动目标不会随有氧自动改变。",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
@@ -299,11 +307,15 @@ fun SettingsScreen(
 
             when (targetMode) {
                 TargetMode.FORMULA_RECOMMENDED -> {
+                    EnergyFormulaFields(bmrMethod, leanMassText, { bmrMethod = it }, { leanMassText = it },
+                        { onOpenReference("好人松松/计算依据/公式与口径对照.md", "formula-choice") })
                     if (phase == Phase.CUTTING) {
                         OutlinedTextField(
                             value = cutDeficitText,
                             onValueChange = { cutDeficitText = it },
                             label = { Text("减脂热量缺口百分比（默认少吃 %20）") },
+                            isError = !validEnergyPercentages,
+                            supportingText = { Text("相对于维持消耗，填写 0 到 100 之间的数字") },
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
@@ -312,6 +324,7 @@ fun SettingsScreen(
                             value = bulkSurplusText,
                             onValueChange = { bulkSurplusText = it },
                             label = { Text("增肌热量盈余百分比（默认多吃 %5）") },
+                            isError = !validEnergyPercentages,
                             singleLine = true,
                             modifier = Modifier.fillMaxWidth(),
                         )
@@ -325,6 +338,9 @@ fun SettingsScreen(
                         Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
                             when (val out = formulaPreview) {
                                 is FormulaOutcome.Success -> {
+                                    LowEnergyTargetNote(if (hasLifting) minOf(out.trainingTarget.kcal, out.restTarget.kcal) else out.noLiftTarget.kcal) {
+                                        onOpenReference("好人松松/计算依据/公式与口径对照.md", "reading-notes")
+                                    }
                                     if (out.requiresManualForNoLiftBulking) {
                                         Text(
                                             "提示：原套表未单独列出「增肌且平时无力训」表格，以下按通用增肌扣脂比例推导，你也可切到手填比例微调。",
@@ -426,7 +442,7 @@ fun SettingsScreen(
 
             Button(
                 enabled = heightCm != null && weightKg != null && age != null && targetsTriple != null &&
-                    decimal(cardioText) != null && decimal(cutDeficitText) != null && decimal(bulkSurplusText) != null &&
+                    decimal(cardioText) != null && validEnergyPercentages &&
                     decimal(cutFactorText)?.signum() == 1 && decimal(bulkFactorText)?.signum() == 1,
                 onClick = {
                     if (heightCm == null || weightKg == null || age == null) return@Button
@@ -443,6 +459,7 @@ fun SettingsScreen(
                             hasLifting = hasLifting,
                             trainingLevel = trainingLevel,
                             weeklyCardioKcal = cardio,
+                            weeklyCardioMinutes = activePlan?.weeklyCardioMinutes?.takeIf { cardio.compareTo(activePlan.weeklyCardioKcal) == 0 },
                             targetMode = targetMode,
                             cuttingDeficitPercent = cutDef,
                             bulkingSurplusPercent = bulkSur,
@@ -453,6 +470,8 @@ fun SettingsScreen(
                             trainingTarget = targetsTriple.first,
                             restTarget = targetsTriple.second,
                             noLiftTarget = targetsTriple.third,
+                            bmrMethod = bmrMethod,
+                            leanMassKg = decimal(leanMassText),
                             manualRatioShares = Macros(
                                 decimal(ratioC) ?: BigDecimal("5"),
                                 decimal(ratioP) ?: BigDecimal("3"),
@@ -712,19 +731,24 @@ private fun SettingsCard(
     subtitle: String,
     content: @Composable ColumnScope.() -> Unit,
 ) {
+    var expanded by rememberSaveable(title) { mutableStateOf(false) }
     Surface(
         color = MaterialTheme.colorScheme.surface,
         shape = RoundedCornerShape(20.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(
             Modifier.padding(18.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Text(title, style = MaterialTheme.typography.titleLarge, fontWeight = FontWeight.Bold)
-            Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-            content()
+            TextButton(onClick = { expanded = !expanded }, modifier = Modifier.fillMaxWidth()) {
+                Text(title, style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold, modifier = Modifier.weight(1f))
+                Text(if (expanded) "收起" else "展开")
+            }
+            if (expanded) {
+                Text(subtitle, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                content()
+            }
         }
     }
 }

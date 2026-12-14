@@ -1,175 +1,90 @@
-# Kotlin + Jetpack Compose 工程架构与持久化契约
+# Compose 架构与数据契约
 
-> 本文档面向开发者与 AI 编码 Agent，把所有计算精度、解析正则、Markdown 原子落盘与 Compose 状态流定死，确保写代码时零猜测、易测试、好拓展。
+本应用为单 `:app` 模块，采用 Kotlin、Jetpack Compose 和 Material 3。本文描述当前实现，文件位置以 `app/src/main/java/com/cpflogger/app/` 为起点。
 
----
+## 文件职责
 
-## 1. 模块与包结构（Single-Module Clean Feature Architecture）
+| 位置 | 职责 |
+| --- | --- |
+| `MainActivity.kt` | 页面组合、抽屉导航、面板与系统交互入口 |
+| `DayModel.kt` | `AndroidViewModel`，持有 `AppUiState` 与 `StateFlow`，通过协程读写数据 |
+| `domain/` | 无 Android 依赖的模型、输入解析、营养计算、历史计划解析、图表数据、工具与知识条目 |
+| `data/Journal.kt` | 日记、计划、实测、偏好、提示词、导入导出与冲突处理 |
+| `data/MarkdownCodecs.kt` | Markdown 编解码、可选元数据、内容校验与自由备注保留 |
+| `data/AtomicFiles.kt` | 严格 UTF-8 读取、原子替换与跨文件事务恢复 |
+| `data/ReferenceRepository.kt` | 随包指南、全文搜索与个人批注 |
+| `ui/components/` | 摘要、餐卡、图表、原生 Markdown、计算工具等组件 |
+| `ui/screens/`、`ui/sheets/` | 统计、设置、指南及各类编辑面板 |
+| `ui/theme/`、`system/` | Aqua 主题，以及备份和提醒等系统桥接 |
 
-首版采用单 `:app` 模块起步，内部严格保持**纯 Kotlin 领域层零 Android 依赖**，所有核心公式与 Markdown 解析器都可在本地 JVM 上毫秒级跑完单元测试。
+当前页面使用同一个 `DayModel` 状态入口，不要求为每页建立独立 ViewModel。资料由原生 Compose 渲染，无 WebView。资料原片、字幕与 XLSX 留在源码参考目录，APK 只包含阅读所需内容。
 
-```text
-com.cpflogger.app/
-├── domain/                  # 纯 Kotlin（禁止 import android.*）
-│   ├── model/               # BigDecimal 精度模型：MacrosGrams, MealEntry, DaySnapshot, PlanConfig, DayType, Phase
-│   ├── parser/              # MealInputParser（解析 60/30/10 #备注 与容错诊断）
-│   ├── calculator/          # NutritionCalculator, RatioSimplifier, SongSongFormulaEngine
-│   └── timeline/            # EffectivePlanResolver（按日期查找当时生效的目标、体重、修正系数）
-├── data/                    # Markdown 真实数据源 + 轻量内存/文件索引
-│   ├── markdown/            # DayMarkdownCodec, ProfileMarkdownCodec, SplitBoundaryPreserver
-│   ├── repository/          # JournalRepository, PlanRepository, ReferenceRepository
-│   └── saf/                 # SafImportExportManager（整目录原子导出、幂等合并与冲突副本）
-├── system/                  # Android 系统桥接
-│   ├── ClipboardHelper.kt   # 仅在用户点击「智能粘贴」时前台读取一次
-│   └── ReminderScheduler.kt # WorkManager 每周本地时间测量提醒
-└── ui/                      # Jetpack Compose (Material 3)
-    ├── theme/               # CpfTheme.kt：Gruvbox Light/Dark、Type、CpfExtendedColors
-    ├── navigation/          # CpfNavHost.kt + Modal/PermanentNavigationDrawer
-    ├── components/          # 7 大复用无状态组件（DaySummaryCard, MealEntryCard 等）
-    ├── day/                 # DayScreen, DayViewModel, DayUiState
-    ├── stats/               # StatsScreen, StatsViewModel（日/周/月图 + 热力图）
-    ├── reference/           # ReferenceScreen, ReferenceViewModel（松松19表丝滑切换器）
-    └── settings/            # SettingsScreen, SettingsViewModel
-```
+## 计算精度
 
----
+### 公式与扩展字段
 
-## 2. 核心领域模型与数学契约（严谨无浮点漂移）
+- `EnergyFormulas.kt` 保留默认 Mifflin，并提供需要可靠去脂体重的 Cunningham。计划附加 `bmrMethod` 和 `leanMassKg`，缺失时读取为旧版默认公式。
+- 两种公式沿用原表活动量和宏量分配假设。18 岁以下不给出自动热量目标，手动记录可用。去脂体重仅使用采用值，不从体重变化自动反推。
+- `ReferenceCalculators.metCardio()` 使用 `(MET−1)×kg×分钟/60` 估算新增活动热量，原表心率算法独立保留。
+- `MealExtras.vitaminHints` 的 `null` 表示未知或未评估，空集合表示评估未提示，非空集合表示关注代号。编码使用 `缺维:`，旧 `维:` 自由文字兼容保留。
+- AI 固定输出纤维、油、盐、钠、三评分、氨基酸来源和缺维字段。未知数值不写成零，未知评分不进入平均。持久化保留已知信息，允许旧式精简输入。
 
-### 2.1 精度与舍入铁律
-- **内部运算一律使用 `java.math.BigDecimal`**（绝不用 `Float` / `Double` 累加营养素，避免 `0.1 + 0.2 = 0.30000000000000004`）。
-- **能量系数常量**：碳水 `4` kcal/g，蛋白质 `4` kcal/g，脂肪 `9` kcal/g。
-- **展示层格式化规则**：
-  - **热量 (kcal)**：`HALF_UP` 四舍五入取整数（如 `540 kcal`）。
-  - **克数 (g)**：最多保留 1 位小数，尾随 `.0` 自动省去（`72.0` → `72 g`，`44.44` → `44.4 g`）。
-  - **百分比**：**百分号统一前置**！`分子 ÷ 分母 × 100`，`HALF_UP` 最多保留 1 位小数，整数省去 `.0`（如 `%50`、`%53.3`、`%0`）；分母缺失或为 0 时返回 `"—"`。
+- 营养克数与热量统一用 `BigDecimal` 计算。碳水、蛋白质、脂肪分别为 4、4、9 kcal/g。
+- 餐次的原始克数乘该餐保存的系数，得到计入克数。修改默认系数不重算已有餐次。
+- 热量显示四舍五入到整数，克数与百分比最多一位小数，省去尾随 `.0`。
+- 百分号前置，如 `%54`。分母缺失或为零显示 `—`。
+- 供能比按照热量化简，小整数近似的每项误差不超过 0.5 个百分点。近似值带 `≈`，必要时回退到精确比。
+- 每餐的「占今天已吃」与「占全天配额」使用不同分母。前者随当日记录变化，后者以该日目标为准。
+- 绘图时才转换为浮点坐标。日统计通过 `mealChartPoints()` 先按时间及稳定 UUID 排序，再精确累加。图表与餐次选择共用横向滚动区域，餐次宽度随字体放大。
 
-### 2.2 关键不可变数据结构（`@Immutable` 赋能 Compose 跳过重组）
+`MealParser.kt` 接受三个非负克数及可选 `#备注`，保留纠错原文。热量单位、范围、多组数字和缺项返回纠错结果。评分与可选微营养字段沿用统一解析和持久化路径。
 
-```kotlin
-@Immutable
-data class MacrosGrams(
-    val carbs: BigDecimal,
-    val protein: BigDecimal,
-    val fat: BigDecimal,
-) {
-    val caloriesKcal: BigDecimal
-        get() = carbs.multiply(FOUR) + protein.multiply(FOUR) + fat.multiply(NINE)
+## 历史快照与消耗估计
 
-    fun scaledBy(factor: BigDecimal): MacrosGrams = MacrosGrams(
-        carbs = carbs.multiply(factor),
-        protein = protein.multiply(factor),
-        fat = fat.multiply(factor),
-    )
-}
+`EffectivePlanResolver` 按生效日期与修订时间选择计划。新日期使用对应计划和测量，已保存日记使用自己的快照。新的一天有力训习惯时默认休息日，切换日型仅影响所选日期。
 
-enum class Phase { CUTTING, BULKING }
-enum class DayType { TRAINING, REST, NO_LIFT_DAILY }
-enum class TargetMode { FORMULA_RECOMMENDED, MANUAL_RATIO, MANUAL_PER_KG }
+`EnergyEstimate` 保存采用计划对应的基础代谢、休息日维持消耗和力训日维持消耗。每周有氧预估除以 7，力训消耗只加到力训日。更新体重先保存实测，确认采用目标后才更新目标和消耗估计。
 
-@Immutable
-data class MealEntry(
-    val id: String,                  // ULID 或 UUIDv7，保证跨设备导入幂等去重
-    val time: LocalTime,             // 用餐时刻 HH:mm
-    val rawMacros: MacrosGrams,      // 外部 AI 估算或手填的原始克数
-    val appliedFactor: BigDecimal,   // 入账时锁定的系数（如 1.20；点「按原值」则为 1.00）
-    val isExactWeight: Boolean,      // 用户是否显式勾选「按原值 ×1.00」
-    val note: String,                // # 后面的食物备注（纯单行安全文本）
-) {
-    val adjustedMacros: MacrosGrams get() = rawMacros.scaledBy(appliedFactor)
-}
-```
+首页目标余量为目标减摄入。详情中的计划缺口为维持消耗减目标，当前估计差额为维持消耗减已记录摄入。缺少消耗快照的旧日记显示暂无估计，不用新资料反推历史。未记完的一天不作为全天减脂成果。
 
-### 2.3 输入解析器（`MealInputParser`）状态机契约
-```kotlin
-sealed interface ParseMealResult {
-    data class Success(
-        val raw: Macros,
-        val note: String,
-        val extras: MealExtras = MealExtras.EMPTY, // 可选 `| 纤维:Xg 油:Xg 盐:Xg 钠:Xmg 维:... 氨:...`
-    ) : ParseMealResult
-    data class NeedsCorrection(
-        val rawInput: String,
-        val reason: CorrectionReason, // MISSING_NUMBERS, TOO_MANY_NUMBERS, HAS_RANGE, HAS_KCAL_UNIT, EMPTY_OR_UNRELATED
-    ) : ParseMealResult
-}
-```
-**解析步骤（顺序不可乱）**：
-1. 按**第一个半角 `#` 或全角 `＃`** 将输入一分为二：左侧为 `numbersPart`，右侧 `trim()` 后将换行替换为空格作为 `note`（`note` 里的任何数字如 `#2个鸡蛋` 绝不参与左侧提取）。
-2. 检查 `numbersPart`：
-   - 若含 `kcal` / `大卡` / `千卡`（不区分大小写）→ 返回 `NeedsCorrection(..., HAS_KCAL_UNIT)`。
-   - 若数字之间含范围连接符 `~` / `-` / `–` / `—` / `至`（如 `60-80`）→ 返回 `NeedsCorrection(..., HAS_RANGE)`。
-3. 从头到尾匹配三个字段。每个字段可带本位置的中英文标签、冒号和克数单位。第一项只接受碳水标签，第二项只接受蛋白质标签，第三项只接受脂肪标签。字段间使用空白或一个分隔符（`/／,，、`）及可选空白。`P60 C30 F10`、`60//30/10` 和未知文字都保留原文进入纠错。
-4. 若解析出恰好 **3 个非负有限十进制数** → 返回 `Success`；若为 0 个 → `EMPTY_OR_UNRELATED`；若 1–2 个 → `MISSING_NUMBERS`；若 ≥4 个 → `TOO_MANY_NUMBERS`。
+## 每周有氧复盘
 
-### 2.4 供能比化简算法（`RatioSimplifier`）
-输入三项热量 `(cKcal, pKcal, fKcal)`：
-1. 若三项全为 0 → 返回 `"—"`。
-2. 同乘精度因子化为非负整数 `(C, P, F)`，除以三者的最大公约数 `gcd` 得到精确整数比 `(c0, p0, f0)`。
-3. 若 `max(c0, p0, f0) <= 16` → 直接输出 `"$c0:$p0:$f0"`（不带 `≈`）。
-4. **小整数近似优选**：在 `0..16` 空间枚举 `(x, y, z)`（原值为正的项候选必须 `>= 1`，原值为 0 的项固定为 `0`），检查每项供能份额误差 `|x/(x+y+z) - c0/(c0+p0+f0)| <= 0.005`（即 **0.5 个百分点**）。若存在合格解，选 `x+y+z` 最小者（同和选最大单项误差最小者），输出 `"≈ $x:$y:$z"`。
-5. **一位小数回退**：依次令最大项缩放至 `M ∈ 2..10`，其余项按比例保留 1 位小数（尾 `.0` 省去，如 `1.1:2:0.8`）；若完全精确则不加 `≈`，若在 0.5 个百分点误差内则加 `≈`；极端比例仍超误差则回退精确整数比。
+`weekEndingOn()` 按周一至周日划分，复盘保存在该周周日的日记元数据中。
 
----
+`WeeklyCardioReview` 分别保存复盘时周预估、实际分钟数、可选实际热量，以及可选的下周时长和热量。实际记录只用于回顾，不回写本周目标或消耗快照。
 
-## 3. Markdown 单一事实来源（SSOT）文件格式契约
+`Journal.saveWeeklyCardioReview()` 将周日日记与可选计划修订作为同一批事务提交。新计划从下周一生效，公式目标由 `withWeeklyCardio()` 重新计算，手动目标保持原值。历史周不能修改过去的计划。仅修改实际记录时保留之前已安排的下周计划，已有餐次、笔记与已保存未来日记均不改写。
 
-### 3.1 铁律：第一个独占一行的 `---` 是神圣边界
-个人数据 Markdown 以第一个仅含三个半角短横的整行为界，允许 LF、CRLF 或文件末尾。识别前不裁剪空白，` ---` 和 `--- ` 都是普通内容。分界行的换行符之后即为自由备注的第一个字节。
-- **分界线上方（Programmatic Zone）**：由程序生成与解析。严禁使用 YAML Frontmatter（因为 Frontmatter 自带两个 `---`，会破坏第一条 `---` 边界规则）！结构化机器元数据统一放在顶部的 HTML 注释行 `<!-- cpf:meta ... -->` 中，普通 Markdown 阅读器预览时完全隐形、干净美观。
-- **分界线下方（User Free-Note Zone）**：**逐字节原样保留（Byte-for-Byte Preservation）**。用户写空行、代码块、列表，甚至在笔记里再写十条 `---` 分割线，程序重算上方餐次并重存文件时，分界线下方的字符串必须一字不改地拼回去！
+## Markdown 格式
 
-### 3.2 每日文件标准模版（`journal/YYYY/MM/YYYY-MM-DD.md`）
+| 路径 | 数据 |
+| --- | --- |
+| `journal/YYYY/MM/YYYY-MM-DD.md` | 当日目标、身体和消耗快照、餐次、复盘及笔记 |
+| `profile/measurements.md` | 每次实测，含稳定 ID 和记录时间 |
+| `profile/plans.md` | 各次计划修订、公式参数、目标和每周有氧预估 |
+| `settings/preferences.md` | 外观、提醒、分组和其他偏好 |
+| `settings/ai-prompt.md` | 可编辑的外部 AI 提示词 |
 
-当前日记写入 `day-v2`，仍可读取 `day-v1`。日期快照保存当日目标、日型、阶段、身体资料和新餐系数。餐次保存自己的 UUID、时间、时区、原始克数、系数和评分，展示时计算修正后克数。第一条独占一行的 `---` 以下保留用户笔记，离线指南副本使用 `<!-- cpf:begin-personal-note -->` 单独标记批注。
+个人数据第一个独占一行的 `---` 为程序区与自由备注区的分界。支持 LF、CRLF 和文件末尾，带额外空格的行不视为分界。下方文本逐字节保留，包含空行、代码块和后续分隔线。个人资料批注另用 `<!-- cpf:begin-personal-note -->` 标识。
 
-`profile/measurements.md` 按测量 UUID 合并，每次保存身高体重均保留。同日按记录时间排序，旧版缺少时间的记录只显示日期。`profile/plans.md` 保存各次档案修订，按生效日和创建时间解析历史目标。导入先解析再按事务一起落盘，日期快照或同一餐次存在不同修改时保留冲突副本，供用户选择。
+当前日记写入 `day-v2`，兼容读取 `day-v1`。机器字段使用单行 HTML 注释，不使用 YAML frontmatter。新增字段均可选。
 
-`settings/preferences.md` 的 `cpf:prefs-v1` 注释保存提醒、历史分组、资料库配额、新手引导和外观偏好。外观字段固定为 `theme=SYSTEM | LIGHT | DARK`，默认 `SYSTEM`。旧版备份缺少该字段或值无法识别时同样回落到 `SYSTEM`，未知新值不会阻止其余偏好与自由备注导入。
+| 注释字段 | 含义 |
+| --- | --- |
+| `energyBmr`、`energyRest`、`energyTraining` | 当日采用的消耗估计 |
+| `cardioPlanned`、`cardioMinutes`、`cardioActual` | 本周复盘时预估、实际分钟与可选热量 |
+| `cardioNextMinutes`、`cardioNextKcal` | 复盘安排的下周预估 |
+| 计划的 `cardioMinutes` | 可选每周预计分钟数 |
+| 偏好的 `theme` | `SYSTEM`、`LIGHT`、`DARK`，旧版缺失或未知值回落到 `SYSTEM` |
 
-```markdown
-<!-- cpf:day-v1 date=2026-12-10 tz=Asia/Shanghai phase=CUTTING dayType=TRAINING newMealFactor=1.20 targetMode=MANUAL_RATIO targetKcal=2000 quotaC=250 quotaP=150 quotaF=44.44 heightCm=170 weightKg=68.0 measuredOn=2026-12-07 formulaVer=songsong-1.0 checksum=a94f2c1b -->
-# 2026-12-10 星期四
+餐次使用 UUID 保存时间、时区、原始克数、系数、备注及评分，派生结果由原始数据重新计算。
 
-## 已摄入 1080 / 2000 kcal · %54
+## 写入与导入
 
-- 减脂 · 力训日 · 新餐估算 ×1.20
-- 身高 170 cm · 体重 68 kg · BMI 23.5 · 实测 2026-12-07
-- 目标供能比 5:3:2（手设） · 实际供能比 15:8:7
-- 碳水 135 / 250 g · %54
-- 蛋白质 72 / 150 g · %48
-- 脂肪 28 / 44.4 g · %63
+`Journal` 公开读写通过 `@Synchronized` 串行化。先落盘，再刷新页面并提示成功。单文件写入临时文件并刷盘后原子替换，跨文件写入由 `AtomicFiles.commitBatch()` 使用 `.tx/pending-commit.txt` 恢复日志，启动时重放未完成事务。
 
-## 餐次
+导入先严格解析，再比较快照、餐次、消耗估计、复盘与笔记。重复记录不重复加入，不同有效版本保留冲突副本。程序区校验失败时报告具体日期并保留可恢复内容。统计从 Markdown 读取和重建，不把缓存当作事实来源。
 
-<!-- cpf:meal id=01JERK8A10 time=08:10 raw=63/36/16 factor=1.00 exact=true note="" -->
-- 08:10 · 540 kcal · 按原值 ×1.00 · 占已吃 %50 · 占配额 %27
-  - 原始 63/36/16 g · 540 kcal · ×1.00 → 63/36/16 g · 540 kcal
-  - 碳水占已吃 %46.7、占配额 %25.2
-  - 蛋白质占已吃 %50、占配额 %24
-  - 脂肪占已吃 %57.1、占配额 %36
+## 回归入口
 
-<!-- cpf:meal id=01JERK9Z22 time=12:37 raw=60/30/10 factor=1.20 exact=false note="牛肉饭" -->
-- 12:37 · 540 kcal · 牛肉饭 · 占已吃 %50 · 占配额 %27
-  - 原始 60/30/10 g · 450 kcal · ×1.20 → 72/36/12 g · 540 kcal
-  - 碳水占已吃 %53.3、占配额 %28.8
-  - 蛋白质占已吃 %50、占配额 %24
-  - 脂肪占已吃 %42.9、占配额 %27
-
----
-
-下午训练前感觉有点饿，下次看看换个用餐时间有没有区别。
-```
-
-### 3.3 原子写入与跨文件事务提交
-1. **单文件原子写**：使用每日期独立的 `Mutex` 串行写入 `YYYY-MM-DD.md.tmp`，`fsync` 刷盘后 `atomicMove` 覆盖正式文件。只有落盘成功才更新内存流并弹出「已记录」提示。
-2. **双文件联动提交（Journal + Plan / Measurement）**：例如「在今日页修改目标并同步更新默认计划」，先写两份 `.tmp` 并在 `pending-commit.json` 记下事务号，全部 rename 完成后清除日志；若进程意外中断，下次冷启动自动重放完成恢复。
-3. **快速索引缓存**：`cache/day-summaries.json` 缓存每日 `(date, mealCount, adjustedKcal, adjustedC/P/F, targetKcal, hasUserNote, hasMeasurement)`，使热力图和周/月统计秒开；缓存丢失或导入新目录后，直接扫描 `.md` 全量重建。
-
----
-
-## 4. Compose 渲染与性能守则
-
-1. **单向数据流 (UDF)**：每个页面唯一暴露 `StateFlow<ScreenUiState>`，事件统一通过 `sealed interface UiAction` 上报给 `ViewModel`，一次性副作用（如拉起剪贴板为空的输入面板、弹 `Snackbar` 撤销）通过 `Channel<UiEffect>` 发送。
-2. **禁止在 Composable 内做公式运算或正则切分**：所有百分比字符串（`"%53.3"`）、化简供能比（`"15:8:7"`）、折线图归一化坐标均在 `ViewModel` 后台协程算好，封装进 `@Immutable` 的 `UiModel` 再交给界面。
-3. **离线资料库自定义轻量渲染**：`reference/好人松松/` 下的 Markdown 不套笨重的 `WebView`！用原生 Compose `LazyColumn` 解析标题、列表、引用块与横向可滚动 `ScrollableTable`，切换力训日/休息日时共享滚动状态，达到 120Hz 原生丝滑帧率。
+使用 `just test`、`just build`、`just install-debug` 和 `just verify-apk`。`JournalTest.kt` 覆盖计算、旧版读取、跨文件事务、同日多次实测、历史生效、自由备注、导入冲突、多餐排序、图表点击、有氧复盘和工具输入边界。界面另由模拟器亲自核验，检查记录见 [内容与配图核验](05-内容与配图核验.md)。

@@ -36,6 +36,7 @@ data class AppUiState(
     val selectedDate: LocalDate = LocalDate.now(),
     val day: Day? = null,
     val sevenDayPoints: List<SparklinePoint> = emptyList(),
+    val weeklyCardioReview: WeeklyCardioReview? = null,
     val summaries: List<DaySummary> = emptyList(),
     val plans: List<PlanEntry> = emptyList(),
     val measurements: List<MeasurementEntry> = emptyList(),
@@ -106,6 +107,7 @@ class DayModel(private val app: Application) : AndroidViewModel(app) {
                     plans = plans,
                     measurements = measurements,
                     sevenDayPoints = spark,
+                    weeklyCardioReview = journal.load(weekEndingOn(date)).weeklyCardioReview,
                     pendingWeightSuggestion = null,
                     error = "",
                 )
@@ -135,6 +137,7 @@ class DayModel(private val app: Application) : AndroidViewModel(app) {
                     aiPrompt = prompt,
                     currentRefDoc = refDoc,
                     sevenDayPoints = spark,
+                    weeklyCardioReview = journal.load(weekEndingOn(date)).weeklyCardioReview,
                     pendingWeightSuggestion = null,
                     error = "",
                 )
@@ -393,33 +396,23 @@ class DayModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun applyCardioWeeklyKcal(weeklyKcal: BigDecimal, done: () -> Unit = {}) {
-        val cur = _state.value
-        val plan = cur.currentPlan ?: return
-        val outcome = SongSongFormulaEngine.calculate(
-            gender = plan.gender,
-            age = plan.age,
-            heightCm = plan.heightCm,
-            weightKg = plan.weightKg,
-            phase = plan.phase,
-            hasLifting = plan.hasLifting,
-            trainingLevel = plan.trainingLevel,
-            weeklyCardioKcal = weeklyKcal,
-            cuttingDeficitPercent = plan.cuttingDeficitPercent,
-            bulkingSurplusPercent = plan.bulkingSurplusPercent,
-        )
-        val updated = if (plan.targetMode == TargetMode.FORMULA_RECOMMENDED && outcome is FormulaOutcome.Success) {
-            plan.newRevision(LocalDate.now()).copy(
-                weeklyCardioKcal = weeklyKcal,
-                trainingTarget = outcome.trainingTarget,
-                restTarget = outcome.restTarget,
-                noLiftTarget = outcome.noLiftTarget,
-            )
-        } else {
-            plan.newRevision(LocalDate.now()).copy(
-                weeklyCardioKcal = weeklyKcal,
-            )
+        val plan = _state.value.currentPlan ?: return
+        val updated = runCatching { plan.withWeeklyCardio(weeklyKcal, null, LocalDate.now()) }.getOrElse {
+            _state.value = _state.value.copy(error = it.message ?: "无法更新有氧预估，请检查每日目标。")
+            return
         }
         saveFullPlan(updated, recordBodyMeasurement = false, applyToCurrentToday = true, done = done)
+    }
+
+    fun saveWeeklyCardioReview(review: WeeklyCardioReview, done: () -> Unit = {}) {
+        val selected = _state.value.selectedDate
+        viewModelScope.launch {
+            val saved = runIo(isWrite = true) {
+                journal.saveWeeklyCardioReview(weekEndingOn(selected), review)
+                reloadAfterWrite(selected, journal.load(selected))
+            }
+            if (saved) done()
+        }
     }
 
     fun exportToFolder(uri: Uri, onFinished: (String) -> Unit) {
@@ -497,6 +490,7 @@ class DayModel(private val app: Application) : AndroidViewModel(app) {
             plans = plans,
             measurements = measurements,
             sevenDayPoints = spark,
+            weeklyCardioReview = journal.load(weekEndingOn(date)).weeklyCardioReview,
             error = "",
         )
     }

@@ -113,6 +113,28 @@ class Journal(val root: File) {
     }
 
     @Synchronized
+    fun saveWeeklyCardioReview(
+        weekEnd: LocalDate,
+        review: WeeklyCardioReview,
+        today: LocalDate = LocalDate.now(),
+    ) {
+        require(weekEnd == weekEndingOn(weekEnd) && weekEnd <= weekEndingOn(today))
+        val nextMonday = weekEnd.plusDays(1)
+        require(review.nextKcal == null || nextMonday > today) { "历史复盘只能保存实际记录，不能修改过去的计划。" }
+        val current = load(weekEnd)
+        val storedReview = if (review.nextKcal == null) review.copy(nextMinutes = current.weeklyCardioReview?.nextMinutes, nextKcal = current.weeklyCardioReview?.nextKcal) else review
+        val writes = mutableListOf(dayFile(weekEnd) to DayMarkdown.encode(current.copy(weeklyCardioReview = storedReview, isPersisted = true)))
+        if (review.nextKcal != null) {
+            val pair = if (plansFile.exists()) ProfileMarkdown.decodePlans(AtomicFiles.readUtf8Strict(plansFile))
+                else emptyList<PlanEntry>() to ""
+            val source = requireNotNull(EffectivePlanResolver.planEffectiveOn(pair.first, nextMonday)) { "请先设置每日目标。" }
+            val updated = source.withWeeklyCardio(review.nextKcal, review.nextMinutes, nextMonday)
+            writes += plansFile to ProfileMarkdown.encodePlans(pair.first + updated, pair.second)
+        }
+        AtomicFiles.commitBatch(root, writes)
+    }
+
+    @Synchronized
     fun savePlanAndApplyToDate(
         plan: PlanEntry,
         measurement: MeasurementEntry?,
@@ -154,6 +176,7 @@ class Journal(val root: File) {
                 dayType = chosenDayType,
                 body = measurement?.toBodyProfile() ?: currentDay.body ?: BodyProfile(plan.heightCm, plan.weightKg, plan.effectiveDate),
                 formulaVersion = plan.formulaVersion,
+                energyEstimate = EnergyEstimate.from(plan),
                 isPersisted = true,
             )
             writes += dayFile(targetDate) to DayMarkdown.encode(nextDay)

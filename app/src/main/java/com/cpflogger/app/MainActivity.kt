@@ -33,6 +33,7 @@ import androidx.compose.ui.platform.LocalConfiguration
 import androidx.compose.ui.platform.LocalHapticFeedback
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
 import androidx.lifecycle.ViewModelProvider
 import com.cpflogger.app.domain.*
@@ -59,6 +60,7 @@ private enum class ActiveSheet {
     EDIT_FACTOR,
     RECORD_WEIGHT,
     HISTORY_PASTE_TIME,
+    CARDIO_REVIEW,
 }
 
 internal fun nowTime(): LocalTime = LocalTime.now().withSecond(0).withNano(0)
@@ -140,7 +142,8 @@ private fun CpfAppRoot(
     var setupDraft by rememberSaveable { mutableStateOf<SetupDraft?>(null) }
     var returnToSetup by rememberSaveable { mutableStateOf(false) }
     fun openSetup() {
-        if (setupDraft == null) setupDraft = SetupDraft.from(state.activePlan, state.latestBody)
+        if (setupDraft == null) setupDraft = SetupDraft.from(state.currentPlan,
+            EffectivePlanResolver.measurementEffectiveOn(state.measurements, state.today))
         activeSheet = ActiveSheet.QUICK_SETUP
     }
     fun returnFromReference() {
@@ -303,6 +306,7 @@ private fun CpfAppRoot(
                             text = titleText,
                             style = MaterialTheme.typography.titleLarge,
                             maxLines = 1,
+                            overflow = TextOverflow.Ellipsis,
                         )
                     },
                     actions = {
@@ -449,6 +453,7 @@ private fun CpfAppRoot(
                                         writeClipboard("AI估餐提示词", state.aiPrompt)
                                         showFeedback("提示词已复制！推荐去 Gemini / 蚂蚁阿福发图，并可在 --- 后语音补充细节")
                                     },
+                                    onCardioReview = { activeSheet = ActiveSheet.CARDIO_REVIEW },
                                 )
                             }
                         }
@@ -471,6 +476,7 @@ private fun CpfAppRoot(
                                 currentDayTarget = day?.target,
                                 latestWeightKg = (if (returnToSetup) setupDraft?.weightText?.let(::decimal) else null) ?: state.latestBody?.weightKg,
                                 applyQuota = state.preferences.applyQuotaInReference,
+                                cardioApplyToDraft = returnToSetup || state.currentPlan == null,
                                 searchQuery = state.refSearchQuery,
                                 searchHits = state.refSearchHits,
                                 onSearchQueryChange = model::searchReference,
@@ -487,15 +493,19 @@ private fun CpfAppRoot(
                                 },
                                 onApplyWeeklyCardio = { weeklyKcal ->
                                     if (returnToSetup || state.currentPlan == null) {
-                                        setupDraft = (setupDraft ?: SetupDraft.from(state.activePlan, state.latestBody))
+                                        setupDraft = (setupDraft ?: SetupDraft.from(state.currentPlan,
+                                            EffectivePlanResolver.measurementEffectiveOn(state.measurements, state.today)))
                                             .copy(cardioText = weeklyKcal.display(0))
                                         returnToSetup = false
                                         model.navigate(MainRoute.DAY)
                                         openSetup()
                                         showFeedback("每周有氧已填入设置草稿")
-                                    } else model.applyCardioWeeklyKcal(weeklyKcal) {
-                                        if (state.refReturnRoute == MainRoute.SETTINGS) returnFromReference()
-                                        showFeedback("已将每周 ${weeklyKcal.toPlainString()} kcal 有氧消耗同步到你的计划！")
+                                    } else {
+                                        val returnRoute = state.refReturnRoute
+                                        model.applyCardioWeeklyKcal(weeklyKcal) {
+                                            if (returnRoute == MainRoute.SETTINGS) model.navigate(returnRoute)
+                                            showFeedback("已更新今天起的每周有氧预估，历史日记保持不变")
+                                        }
                                     }
                                 },
                             )
@@ -559,10 +569,24 @@ private fun CpfAppRoot(
         }
 
         // ==================== Bottom Sheets & Dialogs ====================
+        if (activeSheet == ActiveSheet.CARDIO_REVIEW) {
+            val weekEnd = weekEndingOn(state.selectedDate)
+            WeeklyCardioReviewSheet(
+                weekEnd = weekEnd,
+                existing = state.weeklyCardioReview,
+                plannedKcal = EffectivePlanResolver.planEffectiveOn(state.plans, weekEnd)?.weeklyCardioKcal ?: BigDecimal.ZERO,
+                nextPlan = EffectivePlanResolver.planEffectiveOn(state.plans, weekEnd.plusDays(1)),
+                onDismiss = { activeSheet = ActiveSheet.NONE },
+                onSave = { review -> model.saveWeeklyCardioReview(review) {
+                    activeSheet = ActiveSheet.NONE
+                    showFeedback(if (review.nextKcal != null) "复盘已保存，下周计划从周一生效，本周目标保持不变" else "有氧复盘已保存，原有目标保持不变")
+                } },
+            )
+        }
         if (activeSheet == ActiveSheet.QUICK_SETUP) {
             QuickSetupBottomSheet(
-                existingPlan = state.activePlan,
-                draft = setupDraft ?: SetupDraft.from(state.activePlan, state.latestBody),
+                existingPlan = state.currentPlan,
+                draft = setupDraft ?: SetupDraft.from(state.currentPlan, EffectivePlanResolver.measurementEffectiveOn(state.measurements, state.today)),
                 onDraftChange = { setupDraft = it },
                 onDismiss = { activeSheet = ActiveSheet.NONE },
                 onOpenReference = { path, anchor ->
@@ -760,15 +784,16 @@ private fun DayPageContent(
     onDeleteMeal: (Meal) -> Unit,
     onSaveNote: (String) -> Unit,
     onCopyPrompt: () -> Unit,
+    onCardioReview: () -> Unit,
 ) {
     var expandedMealIds by rememberSaveable(day.date.toString()) { mutableStateOf(emptyList<String>()) }
-    val allExpanded = day.meals.isNotEmpty() && day.meals.all { it.id.toString() in expandedMealIds }
 
     val listState = rememberLazyListState()
     val scope = rememberCoroutineScope()
     val showOnboarding = !state.preferences.onboardingDismissed && (state.needsQuickSetup || state.summaries.size <= 3)
-    // Quick bar, summary, daily tip and trend precede the meal header on every date.
-    val mealHeaderIndex = 4 + listOf(showOnboarding, state.pendingWeightSuggestion != null).count { it }
+    val mealHeaderIndex = 3 + listOf(state.pendingWeightSuggestion != null).count { it }
+    var trendExpanded by rememberSaveable { mutableStateOf(false) }
+    var reviewExpanded by rememberSaveable { mutableStateOf(false) }
 
     ScrollToTopList(
         spacing = 12.dp,
@@ -794,18 +819,6 @@ private fun DayPageContent(
                 },
                 onBodyPillClick = onRecordWeightClick,
             )
-        }
-
-        // 1.5 Beginner Onboarding Card (Gemini / 蚂蚁阿福 / Voice supplement tip)
-        if (showOnboarding) {
-            item(key = "beginner_onboarding") {
-                BeginnerOnboardingCard(
-                    onCopyPrompt = onCopyPrompt,
-                    onQuickSetup = onQuickSetupClick.takeIf { state.needsQuickSetup },
-                    onOpenGuide = { onOpenReference("好人松松/导读/食物避坑与定量速查.md", null) },
-                    onDismiss = onDismissOnboarding,
-                )
-            }
         }
 
         // Gentle Weight Update Goal Suggestion Card (Spec D4)
@@ -841,7 +854,7 @@ private fun DayPageContent(
             DaySummaryCard(
                 day = day,
                 body = day.body ?: state.latestBody,
-                hasLifting = state.activePlan?.hasLifting ?: true,
+                hasLifting = state.activePlan?.hasLifting ?: false,
                 onEditTargetClick = onEditTargetClick,
                 onSwitchDayType = onSwitchDayType,
                 onFactorClick = onEditFactorClick,
@@ -850,60 +863,73 @@ private fun DayPageContent(
             )
         }
 
-        // 2.5 Daily SongSong Science Quote Card (每日一句 + 文档与视频直达)
-        item(key = "daily_knowledge_tip") {
-            DailyKnowledgeTipCard(
-                date = day.date,
-                onOpenReference = onOpenReference,
-                onOpenVideo = onOpenVideo,
-            )
-        }
-
         // 3. 7-Day Calorie Sparkline
         item(key = "sparkline") {
-            SevenDayCalorieSparkline(
-                points = state.sevenDayPoints,
-                selectedDate = state.selectedDate,
-                onSelectDate = onSelectDate,
-            )
+            Column {
+                if (state.activePlan != null && state.selectedDate <= state.today && state.selectedDate.dayOfWeek.value >= 6) {
+                    FilledTonalButton(onClick = onCardioReview, modifier = Modifier.fillMaxWidth()) {
+                        Text(if (state.weeklyCardioReview == null) "本周有氧复盘" else "查看本周有氧复盘")
+                    }
+                    Text("记录本周实际，调整下周预估，本周目标保持不变。", style = MaterialTheme.typography.labelMedium,
+                        color = MaterialTheme.colorScheme.onSurfaceVariant)
+                }
+                TextButton(onClick = { trendExpanded = !trendExpanded }, modifier = Modifier.fillMaxWidth()) {
+                    val streak = recordingStreak(state.summaries, state.selectedDate)
+                    Text(if (streak > 0) "连续记录 $streak 天 · 近 7 天趋势" else "近 7 天趋势", modifier = Modifier.weight(1f))
+                    Text(if (trendExpanded) "收起" else "展开")
+                }
+                if (trendExpanded) SevenDayCalorieSparkline(
+                    points = state.sevenDayPoints,
+                    selectedDate = state.selectedDate,
+                    onSelectDate = onSelectDate,
+                )
+            }
         }
 
         // 4. Meal List Section with One-Tap Expand/Collapse All!
         item(key = "meals_header") {
-            FlowRow(
+            Column(
                 Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalArrangement = Arrangement.Center,
+                verticalArrangement = Arrangement.spacedBy(4.dp),
             ) {
                 Row(
+                    Modifier.fillMaxWidth(),
                     verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
+                    horizontalArrangement = Arrangement.SpaceBetween,
                 ) {
                     Text(
                         text = "用餐记录 · ${day.meals.size} 餐",
                         style = MaterialTheme.typography.titleMedium,
                         fontWeight = FontWeight.Bold,
+                        modifier = Modifier.weight(1f),
                     )
-                    if (day.meals.isNotEmpty()) {
-                        FilledTonalButton(
+                    TextButton(onClick = onCopyPrompt) { Text("估餐提示词") }
+                }
+                    if (day.meals.isNotEmpty() && expandedMealIds.isNotEmpty()) {
+                        TextButton(
                             onClick = {
-                                expandedMealIds = if (allExpanded) emptyList()
-                                else day.meals.map { it.id.toString() }
+                                expandedMealIds = emptyList()
                             },
-                            shape = CircleShape,
                             contentPadding = PaddingValues(horizontal = 10.dp, vertical = 2.dp),
-                            modifier = Modifier.height(30.dp),
+                            modifier = Modifier.heightIn(min = 48.dp),
                         ) {
                             Text(
-                                text = if (allExpanded) "全部折叠 ▴" else "一键展开 ▾",
+                                text = "收起所有餐次详情",
                                 style = MaterialTheme.typography.labelMedium,
                             )
                         }
                     }
-                }
-                TextButton(onClick = onCopyPrompt) {
-                    Text("📋 复制 AI 提示词")
-                }
+            }
+        }
+
+        if (showOnboarding) {
+            item(key = "beginner_onboarding") {
+                BeginnerOnboardingCard(
+                    onCopyPrompt = onCopyPrompt,
+                    onQuickSetup = onQuickSetupClick.takeIf { state.needsQuickSetup },
+                    onOpenGuide = { onOpenReference("好人松松/导读/食物避坑与定量速查.md", null) },
+                    onDismiss = onDismissOnboarding,
+                )
             }
         }
 
@@ -912,14 +938,13 @@ private fun DayPageContent(
                 Surface(
                     color = MaterialTheme.colorScheme.surface,
                     shape = RoundedCornerShape(16.dp),
-                    border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                         if (state.isToday) {
                             Text("今天还没记饭菜呢 🥗", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                             Text(
-                                "拍照发给 Gemini 或蚂蚁阿福，贴上提示词并在末尾 --- 下方语音补充真实份量；复制 AI 代码块回这里点「＋ 智能粘贴」1 秒入账。",
+                                "点下方「手动输入」记下碳蛋脂克数，或复制 AI 估餐结果后点「智能粘贴」。",
                                 style = MaterialTheme.typography.bodyMedium,
                                 color = MaterialTheme.colorScheme.onSurfaceVariant,
                             )
@@ -952,6 +977,25 @@ private fun DayPageContent(
                     onDelete = { onDeleteMeal(meal) },
                 )
             }
+        }
+
+        if (state.activePlan != null && state.selectedDate <= state.today && state.selectedDate.dayOfWeek.value < 6) {
+            item(key = "weekly_cardio_review") {
+                Column {
+                    TextButton(onClick = { reviewExpanded = !reviewExpanded }) {
+                        Text(if (reviewExpanded) "收起每周有氧" else "每周有氧与复盘")
+                    }
+                    if (reviewExpanded) {
+                        Text("每周预估均摊到每天。复盘保存实际完成量，下周计划从周一生效，本周目标保持不变。",
+                            style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        TextButton(onClick = onCardioReview) { Text("查看或补记复盘") }
+                    }
+                }
+            }
+        }
+
+        item(key = "daily_knowledge_tip") {
+            DailyKnowledgeTipCard(day.date, onOpenReference, onOpenVideo)
         }
 
         // 5. Sacred --- Split Free Markdown Note Section

@@ -9,6 +9,7 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.geometry.Size
@@ -52,7 +53,7 @@ fun StatsScreen(
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("当日明细图", "近 7 日趋势", "月度趋势与打卡热力图").forEachIndexed { idx, label ->
+            listOf("当日", "近 7 天", "月度", "身体与档案").forEachIndexed { idx, label ->
                 FilterChip(
                     selected = tab == idx,
                     onClick = { tab = idx },
@@ -108,8 +109,10 @@ fun StatsScreen(
             }
         }
 
-        BodyHistoryCard(measurements)
-        ProfileHistoryCard(plans)
+        if (tab == 3) {
+            BodyHistoryCard(measurements)
+            ProfileHistoryCard(plans)
+        }
         Spacer(Modifier.height(24.dp))
     }
 }
@@ -220,7 +223,11 @@ private fun ProfileHistoryCard(plans: List<PlanEntry>) {
                     when (p.targetMode) {
                         TargetMode.MANUAL_RATIO -> Text("手设供能比 ${p.manualRatioShares.displaySlash()}")
                         TargetMode.MANUAL_PER_KG -> Text("每公斤碳水 力训 ${p.carbsPerKgTraining.display()} / 休息 ${p.carbsPerKgRest.display()} · 蛋白质 ${p.proteinPerKg.display()} · 固定脂肪 ${p.manualFatGrams.display()} g")
-                        TargetMode.FORMULA_RECOMMENDED -> Text("公式版本 ${p.formulaVersion}")
+                        TargetMode.FORMULA_RECOMMENDED -> {
+                            Text(p.bmrMethod.label)
+                            p.leanMassKg?.takeIf { p.bmrMethod == BmrMethod.CUNNINGHAM }?.let { Text("采用去脂体重 ${it.display()} kg") }
+                            Text("公式版本 ${p.formulaVersion}")
+                        }
                     }
                 }
             }
@@ -248,35 +255,42 @@ private fun DayDetailCharts(day: Day?) {
         return
     }
 
-    var selectedMealIdx by remember(day.date, day.meals.size) { mutableIntStateOf(0) }
+    var selectedMealId by rememberSaveable(day.date.toString()) { mutableStateOf(day.meals.first().id.toString()) }
+    val chartPoints = remember(day.meals) { day.mealChartPoints() }
+    val mealSlotWidth = 88.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
 
     Surface(
         color = MaterialTheme.colorScheme.surface,
         shape = RoundedCornerShape(20.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
             Text(
-                text = "${day.date} 当日累计热量曲线 & 分餐供能柱状图",
+                text = "${day.date} · 分餐热量",
                 style = MaterialTheme.typography.titleMedium,
             )
             Text(
-                text = "● 碳水（竹叶青）   ■ 蛋白质（晴空蓝）   ▲ 脂肪（暖杏黄）",
+                text = "柱形为各餐摄入，折线为累计摄入 · 左右滑动查看",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
 
-            Text("当日三项评分 · 已评餐次均值", style = MaterialTheme.typography.labelMedium)
-            ScoreRow(day.dailyScores, showNumber = false)
+            if (day.dailyScores.isNotEmpty()) ScoreRow(day.dailyScores, showNumber = false)
 
             // Cumulative line by meal time + stacked bars per meal
             val primaryColor = MaterialTheme.colorScheme.primary
-            val totalDayKcal = day.total.kcal.toFloat().coerceAtLeast(300f)
-            val maxAxisKcal = maxOf(totalDayKcal, day.target?.kcal?.toFloat() ?: 0f, 500f) * 1.12f
+            val axisBase = maxOf(day.total.kcal, day.target?.kcal ?: BigDecimal.ZERO, BigDecimal("3000"))
+            val maxAxisKcal = axisBase.divide(BigDecimal("1000"), 0, java.math.RoundingMode.CEILING).multiply(BigDecimal("1000")).toFloat()
+            Text("纵轴 0–${maxAxisKcal.toInt()} kcal", style = MaterialTheme.typography.labelMedium)
+            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                Text("碳水", color = ext.carbs, style = MaterialTheme.typography.labelMedium)
+                Text("蛋白质", color = ext.protein, style = MaterialTheme.typography.labelMedium)
+                Text("脂肪", color = ext.fat, style = MaterialTheme.typography.labelMedium)
+            }
+            Column(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
             Canvas(
                 modifier = Modifier
-                    .fillMaxWidth()
+                    .width(mealSlotWidth * chartPoints.size)
                     .height(150.dp)
             ) {
                 val count = day.meals.size
@@ -285,10 +299,10 @@ private fun DayDetailCharts(day: Day?) {
                 val usableH = size.height - 20.dp.toPx()
                 val baseBottom = size.height - 6.dp.toPx()
 
-                var runningKcal = 0f
                 val cumPoints = mutableListOf<Offset>()
 
-                day.meals.forEachIndexed { idx, m ->
+                chartPoints.forEachIndexed { idx, point ->
+                    val m = point.meal
                     val cx = slotW * idx + slotW / 2f
                     val cKcal = m.adjusted.energy[0].toFloat()
                     val pKcal = m.adjusted.energy[1].toFloat()
@@ -305,8 +319,7 @@ private fun DayDetailCharts(day: Day?) {
                     bottomY -= hP
                     drawRect(ext.fat, Offset(cx - barW / 2f, bottomY - hF), Size(barW, hF))
 
-                    runningKcal += (cKcal + pKcal + fKcal)
-                    val cy = baseBottom - usableH * (runningKcal / maxAxisKcal).coerceIn(0f, 1f)
+                    val cy = baseBottom - usableH * (point.cumulativeKcal.toFloat() / maxAxisKcal).coerceIn(0f, 1f)
                     cumPoints += Offset(cx, cy)
                 }
 
@@ -325,19 +338,20 @@ private fun DayDetailCharts(day: Day?) {
             }
 
             Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceEvenly,
+                horizontalArrangement = Arrangement.spacedBy(4.dp),
             ) {
-                day.meals.forEachIndexed { idx, m ->
+                chartPoints.forEach { point ->
                     FilterChip(
-                        selected = selectedMealIdx == idx,
-                        onClick = { selectedMealIdx = idx },
-                        label = { Text("${m.time} (${m.adjusted.kcal.display(0)})") },
+                        selected = selectedMealId == point.meal.id.toString(),
+                        onClick = { selectedMealId = point.meal.id.toString() },
+                        label = { Text(point.meal.time.toString()) },
+                        modifier = Modifier.width(mealSlotWidth - 4.dp),
                     )
                 }
             }
+            }
 
-            day.meals.getOrNull(selectedMealIdx)?.let { m ->
+            (day.meals.find { it.id.toString() == selectedMealId } ?: day.meals.first()).let { m ->
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
                     shape = RoundedCornerShape(12.dp),

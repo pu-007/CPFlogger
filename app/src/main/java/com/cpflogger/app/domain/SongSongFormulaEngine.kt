@@ -91,7 +91,7 @@ object SongSongFormulaEngine {
         if (trainRem.signum() <= 0) {
             return Result.failure(
                 IllegalArgumentException(
-                    "这个热量太低啦，连保底的 ${fatG.display()}g 脂肪（${fatKcal.display(0)} kcal）都不够分，调高一点或改成手动比例吧。"
+                    "目标不足以分配当前方案的 ${fatG.display()}g 脂肪（${fatKcal.display(0)} kcal），请提高目标或使用手动比例。"
                 )
             )
         }
@@ -123,7 +123,7 @@ object SongSongFormulaEngine {
         if (noLiftRem.signum() <= 0) {
             return Result.failure(
                 IllegalArgumentException(
-                    "这个热量太低啦，连保底的 ${fatG.display()}g 脂肪（${fatKcal.display(0)} kcal）都不够分，调高一点或改成手动比例吧。"
+                    "目标不足以分配当前方案的 ${fatG.display()}g 脂肪（${fatKcal.display(0)} kcal），请提高目标或使用手动比例。"
                 )
             )
         }
@@ -153,9 +153,15 @@ object SongSongFormulaEngine {
         weeklyCardioKcal: BigDecimal,
         cuttingDeficitPercent: BigDecimal = BigDecimal("20"),
         bulkingSurplusPercent: BigDecimal = BigDecimal("5"),
+        bmrMethod: BmrMethod = BmrMethod.MIFFLIN_ST_JEOR,
+        leanMassKg: BigDecimal? = null,
     ): FormulaOutcome {
         require(age in 10..100 && heightCm.signum() > 0 && weightKg.signum() > 0)
-        val bmr = computeBmr(gender, weightKg, heightCm, age)
+        if (cuttingDeficitPercent < BigDecimal.ZERO || cuttingDeficitPercent >= HUNDRED || bulkingSurplusPercent < BigDecimal.ZERO) {
+            return FormulaOutcome.QuotaConflict("缺口请填 0 到 100 之间的百分比，盈余不能为负数。", BigDecimal("1000"))
+        }
+        val bmr = runCatching { restingEnergy(bmrMethod, gender, weightKg, heightCm, age, leanMassKg) }
+            .getOrElse { return FormulaOutcome.QuotaConflict(it.message ?: "请检查身体资料。", BigDecimal.ZERO) }
         val dailyNonEx = bmr.divide(POINT_SEVEN, MC)
         val liftBurn = if (hasLifting) liftingBurnKcal(gender, trainingLevel) else BigDecimal.ZERO
         val dailyCardio = weeklyCardioKcal.coerceAtLeast(BigDecimal.ZERO).divide(SEVEN, MC)

@@ -202,10 +202,11 @@ data class MealExtras(
     val vitamins: String = "",
     val aminoAcids: String = "",
     val scores: Map<MealMetric, Int> = emptyMap(),
+    val vitaminHints: Set<Vitamin>? = null,
 ) {
     val isEmpty: Boolean
         get() = scores.isEmpty() && fiberG == null && oilG == null && saltG == null && sodiumMg == null &&
-            vitamins.isBlank() && aminoAcids.isBlank()
+            vitamins.isBlank() && aminoAcids.isBlank() && vitaminHints == null
 
     fun toInputSegment(): String {
         if (isEmpty) return ""
@@ -216,6 +217,7 @@ data class MealExtras(
             saltG?.let { add("盐:${it.stripTrailingZeros().toPlainString()}g") }
             sodiumMg?.let { add("钠:${it.stripTrailingZeros().toPlainString()}mg") }
             if (vitamins.isNotBlank()) add("维:$vitamins")
+            vitaminHints?.let { add("缺维:${it.vitaminCodes().ifEmpty { "无" }}") }
             if (aminoAcids.isNotBlank()) add("氨:$aminoAcids")
         }
         return parts.joinToString(" ")
@@ -262,6 +264,8 @@ data class Day(
     val body: BodyProfile? = null,
     val formulaVersion: String = "songsong-1.0",
     val isPersisted: Boolean = false,
+    val energyEstimate: EnergyEstimate? = null,
+    val weeklyCardioReview: WeeklyCardioReview? = null,
 ) {
     val total: Macros = meals.fold(Macros.ZERO) { sum, meal -> sum + meal.adjusted }
 
@@ -314,6 +318,7 @@ data class PlanEntry(
     val hasLifting: Boolean = true,
     val trainingLevel: TrainingLevel = TrainingLevel.INTERMEDIATE,
     val weeklyCardioKcal: BigDecimal = BigDecimal.ZERO,
+    val weeklyCardioMinutes: Int? = null,
     val targetMode: TargetMode = TargetMode.FORMULA_RECOMMENDED,
     val cuttingDeficitPercent: BigDecimal = BigDecimal("20"),
     val bulkingSurplusPercent: BigDecimal = BigDecimal("5"),
@@ -330,6 +335,8 @@ data class PlanEntry(
     val proteinPerKg: BigDecimal = BigDecimal("1.5"),
     val manualFatGrams: BigDecimal = BigDecimal("60"),
     val formulaVersion: String = "songsong-1.0",
+    val bmrMethod: BmrMethod = BmrMethod.MIFFLIN_ST_JEOR,
+    val leanMassKg: BigDecimal? = null,
 ) {
     fun newRevision(date: LocalDate): PlanEntry = copy(
         id = UUID.randomUUID().toString(),

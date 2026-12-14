@@ -78,6 +78,18 @@ object DayMarkdown {
             append(" weightKg=${day.body?.weightKg?.stripTrailingZeros()?.toPlainString() ?: "_"}")
             append(" measuredOn=${day.body?.measuredOn ?: "_"}")
             append(" formulaVer=${day.formulaVersion}")
+            day.energyEstimate?.let { estimate ->
+                append(" energyBmr=${estimate.bmr.toPlainString()}")
+                append(" energyRest=${estimate.restMaintenance.toPlainString()}")
+                append(" energyTraining=${estimate.trainingMaintenance.toPlainString()}")
+            }
+            day.weeklyCardioReview?.let { review ->
+                append(" cardioPlanned=${review.plannedKcal.toPlainString()}")
+                append(" cardioMinutes=${review.actualMinutes}")
+                append(" cardioActual=${review.actualKcal?.toPlainString() ?: "_"}")
+                append(" cardioNextMinutes=${review.nextMinutes ?: "_"}")
+                append(" cardioNextKcal=${review.nextKcal?.toPlainString() ?: "_"}")
+            }
             append(" checksum=$sum")
             append(" -->")
         }
@@ -103,6 +115,11 @@ object DayMarkdown {
         appendLine("- $phaseLine")
         day.body?.let { b ->
             appendLine("- 身高 ${b.heightCm.display()} cm · 体重 ${b.weightKg.display()} kg · BMI ${b.bmi.display()} · 实测 ${b.measuredOn}")
+        }
+        day.weeklyCardioReview?.let { review ->
+            appendLine("- 本周有氧复盘 · 实际 ${review.actualMinutes} 分钟 · 估计消耗 ${review.actualKcal?.display(0) ?: "未填"} kcal")
+            appendLine("- 下周有氧计划 · ${review.nextMinutes ?: "未调整"} 分钟 · ${review.nextKcal?.display(0) ?: "未调整"} kcal")
+            appendLine("- 复盘不改变本周已保存的目标和热量缺口，下周计划从周一生效。")
         }
         val targetRatioPart = if (target != null) "${target.ratioDisplay}（${target.mode.badge}）" else "—"
         appendLine("- 目标供能比 $targetRatioPart · 实际供能比 ${day.total.ratio}")
@@ -196,6 +213,18 @@ object DayMarkdown {
             dayType = dayType,
             body = body,
             formulaVersion = head["formulaVer"] ?: "songsong-1.0",
+            energyEstimate = listOf("energyBmr", "energyRest", "energyTraining")
+                .mapNotNull { head[it]?.toBigDecimalOrNull()?.takeIf { amount -> amount.signum() > 0 } }
+                .takeIf { it.size == 3 }?.let { EnergyEstimate(it[0], it[1], it[2]) },
+            weeklyCardioReview = head["cardioMinutes"]?.toInt()?.let { minutes ->
+                WeeklyCardioReview(
+                    plannedKcal = requireNotNull(head["cardioPlanned"]).toBigDecimal(),
+                    actualMinutes = minutes,
+                    actualKcal = head["cardioActual"]?.takeIf { it != "_" }?.toBigDecimal(),
+                    nextMinutes = head["cardioNextMinutes"]?.takeIf { it != "_" }?.toInt(),
+                    nextKcal = head["cardioNextKcal"]?.takeIf { it != "_" }?.toBigDecimal(),
+                )
+            },
             isPersisted = true,
         )
         val recordedSum = head["checksum"]
@@ -313,6 +342,8 @@ object ProfileMarkdown {
                         " weightKg=${p.weightKg.stripTrailingZeros().toPlainString()}" +
                         " phase=${p.phase.name} lift=${p.hasLifting} level=${p.trainingLevel.name}" +
                         " cardio=${p.weeklyCardioKcal.stripTrailingZeros().toPlainString()}" +
+                        " cardioMinutes=${p.weeklyCardioMinutes ?: "_"}" +
+                        " bmrMethod=${p.bmrMethod.name} leanMassKg=${p.leanMassKg?.stripTrailingZeros()?.toPlainString() ?: "_"}" +
                         " defDayType=${p.defaultDayType.name} mode=${p.targetMode.name}" +
                         " cutDef=${p.cuttingDeficitPercent.stripTrailingZeros().toPlainString()}" +
                         " bulkSur=${p.bulkingSurplusPercent.stripTrailingZeros().toPlainString()}" +
@@ -354,6 +385,9 @@ object ProfileMarkdown {
                     hasLifting = kv["lift"]?.toBooleanStrictOrNull() ?: true,
                     trainingLevel = kv["level"]?.let(TrainingLevel::valueOf) ?: TrainingLevel.INTERMEDIATE,
                     weeklyCardioKcal = kv["cardio"]?.toBigDecimal() ?: BigDecimal.ZERO,
+                    weeklyCardioMinutes = kv["cardioMinutes"]?.takeIf { it != "_" }?.toInt()?.also { require(it >= 0) },
+                    bmrMethod = kv["bmrMethod"]?.let(BmrMethod::valueOf) ?: BmrMethod.MIFFLIN_ST_JEOR,
+                    leanMassKg = kv["leanMassKg"]?.takeIf { it != "_" }?.toBigDecimal(),
                     targetMode = kv["mode"]?.let(TargetMode::valueOf) ?: TargetMode.FORMULA_RECOMMENDED,
                     cuttingDeficitPercent = kv["cutDef"]?.toBigDecimal() ?: BigDecimal("20"),
                     bulkingSurplusPercent = kv["bulkSur"]?.toBigDecimal() ?: BigDecimal("5"),

@@ -6,6 +6,8 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.itemsIndexed
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
+import androidx.compose.foundation.text.KeyboardOptions
+import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
@@ -15,6 +17,7 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
 import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
 import com.cpflogger.app.data.*
 import com.cpflogger.app.domain.*
@@ -32,6 +35,7 @@ fun ReferenceScreen(
     currentDayTarget: Target?,
     latestWeightKg: BigDecimal?,
     applyQuota: Boolean,
+    cardioApplyToDraft: Boolean,
     searchQuery: String,
     searchHits: List<ReferenceSearchHit>,
     onSearchQueryChange: (String) -> Unit,
@@ -42,10 +46,13 @@ fun ReferenceScreen(
 ) {
     val uriHandler = LocalUriHandler.current
     var showCatalogPicker by rememberSaveable { mutableStateOf(false) }
+    var shortcutsExpanded by rememberSaveable { mutableStateOf(false) }
     var filterCatalogByMyPlan by rememberSaveable { mutableStateOf(true) }
     var trainingRestFilter by rememberSaveable { mutableIntStateOf(0) } // 0: 全部, 1: 力训日, 2: 休息日
     var cardViewMode by rememberSaveable { mutableStateOf(true) } // Default rich visual cards for Sheets 1-15
     var cardioCalcDialog by remember { mutableStateOf<Pair<String, BigDecimal>?>(null) }
+    val isSourcePlan = doc?.meta?.sheetNumber in 1..15 || doc?.meta?.sheetNumber in 17..18
+    var sourceExpanded by rememberSaveable(doc?.meta?.path) { mutableStateOf(false) }
 
     val targetForQuota = currentDayTarget ?: activePlan?.let { it.targetFor(it.defaultDayType) }
 
@@ -83,7 +90,11 @@ fun ReferenceScreen(
     val listState = rememberLazyListState()
 
     var jumpRequest by remember { mutableIntStateOf(0) }
-    LaunchedEffect(jumpRequest, doc?.meta?.path, anchor, blocks.size, cardViewMode, mealSlotCards.size, closestWeightColHeader) {
+    LaunchedEffect(jumpRequest, doc?.meta?.path, anchor, blocks.size, cardViewMode, mealSlotCards.size, closestWeightColHeader, sourceExpanded) {
+        if (isSourcePlan && anchor != null && !sourceExpanded) {
+            sourceExpanded = true
+            return@LaunchedEffect
+        }
         if (anchor == CARDIO_TOOL_ANCHOR) {
             listState.scrollToItem(0)
         } else if (anchor != null && blocks.isNotEmpty()) {
@@ -103,7 +114,8 @@ fun ReferenceScreen(
                     (b is MdBlock.Heading && b.text.lowercase().contains(anchor.lowercase()))
             }
             if (targetIdx >= 0) {
-                val headerItems = 1 +
+                val headerItems =
+                    (if (isSourcePlan) 1 else 0) +
                     (if (doc?.meta?.sheetNumber in 1..15 && cardViewMode && mealSlotCards.isNotEmpty()) 1 else 0) +
                     (if (doc?.meta?.sheetNumber == 16 && closestWeightColHeader != null) 1 else 0)
                 listState.animateScrollToItem(targetIdx + headerItems)
@@ -141,11 +153,6 @@ fun ReferenceScreen(
                 Modifier.padding(horizontal = 14.dp, vertical = 10.dp),
                 verticalArrangement = Arrangement.spacedBy(8.dp),
             ) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
                     OutlinedTextField(
                         value = searchQuery,
                         onValueChange = onSearchQueryChange,
@@ -157,18 +164,27 @@ fun ReferenceScreen(
                             }
                         },
                         shape = CircleShape,
-                        modifier = Modifier.weight(1f),
+                        modifier = Modifier.fillMaxWidth(),
                     )
-                    FilledTonalButton(
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                    TextButton(
                         onClick = { showCatalogPicker = !showCatalogPicker },
-                        shape = CircleShape,
                     ) {
-                        Text(if (showCatalogPicker) "收起目录" else "筛选目录 ▾")
+                        Text(if (showCatalogPicker) "收起目录" else "目录与筛选")
                     }
+                    ReferenceEmbeddedMiniApps(
+                        openCardio = anchor == CARDIO_TOOL_ANCHOR,
+                        latestWeightKg = latestWeightKg,
+                        currentTarget = targetForQuota,
+                        applyToDraft = cardioApplyToDraft,
+                        onApplyWeeklyCardio = onApplyWeeklyCardio,
+                        onOpenVideo = { url -> runCatching { uriHandler.openUri(url) } },
+                    )
+                    TextButton(onClick = { shortcutsExpanded = !shortcutsExpanded }) { Text(if (shortcutsExpanded) "收起常用" else "常用入口") }
                 }
 
                 // Category quick pills (including Video Timestamps & Personalized Filter!)
-                Row(
+                if (shortcutsExpanded) Row(
                     Modifier
                         .fillMaxWidth()
                         .horizontalScroll(rememberScrollState()),
@@ -361,17 +377,27 @@ fun ReferenceScreen(
             }
         } else {
             ScrollToTopList(spacing = 12.dp, state = listState) {
-                // Embedded Interactive Mini-Apps at the top of Reference Screen
-                item(key = "embedded_mini_apps") {
-                    ReferenceEmbeddedMiniApps(
-                        openCardio = anchor == CARDIO_TOOL_ANCHOR,
-                        latestWeightKg = latestWeightKg,
-                        currentTarget = targetForQuota,
-                        onApplyWeeklyCardio = onApplyWeeklyCardio,
-                        onOpenVideo = { url -> runCatching { uriHandler.openUri(url) } },
-                    )
+                if (isSourcePlan) {
+                    item(key = "source_overview") {
+                        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text(doc.meta.title, style = MaterialTheme.typography.titleLarge)
+                            Text(if (doc.meta.sheetNumber in 1..15)
+                                "先看全天目标，再按作息分餐。记下实际吃的整顿饭，蔬菜和水果也照常计入。"
+                                else "先把记录补齐，在相近条件下称重，结合几周趋势调整。运动先选能坚持的安排。",
+                                style = MaterialTheme.typography.bodyMedium)
+                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                TextButton(onClick = { sourceExpanded = !sourceExpanded }) {
+                                    Text(if (sourceExpanded) "收起原表全文" else "原表全文与出处")
+                                }
+                                TextButton(onClick = { openSheet("好人松松/计算依据/公式与口径对照.md", "reading-notes") }) {
+                                    Text("ⓘ 使用说明")
+                                }
+                            }
+                            if (sourceExpanded) Text("以下保留原表经验与表述，当前记账口径见使用说明。",
+                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+                        }
+                    }
                 }
-
                 // Rich Meal-Slot Visual Cards Deck for Sheets 1–15 when cardViewMode is enabled
                 if (doc.meta.sheetNumber in 1..15 && cardViewMode && mealSlotCards.isNotEmpty()) {
                     item(key = "meal_slot_cards_deck") {
@@ -401,7 +427,7 @@ fun ReferenceScreen(
                     }
                 }
 
-                itemsIndexed(blocks) { _, block ->
+                itemsIndexed(if (!isSourcePlan || sourceExpanded) blocks else emptyList()) { _, block ->
                     MarkdownBlockView(
                         block = block,
                         currentDocPath = doc.meta.path,
@@ -435,15 +461,15 @@ fun ReferenceScreen(
 
     cardioCalcDialog?.let { (sportName, kcalPerHour) ->
         var hoursText by rememberSaveable(sportName) { mutableStateOf("2") }
-        val hours = decimal(hoursText) ?: BigDecimal.ZERO
-        val weeklyTotal = (kcalPerHour * hours).setScale(0, HALF_UP)
-        val dailyAvg = weeklyTotal.divide(BigDecimal("7"), 0, HALF_UP)
+        val hours = decimal(hoursText)?.takeIf { it <= BigDecimal("168") }
+        val weeklyTotal = hours?.let { (kcalPerHour * it).setScale(0, HALF_UP) }
+        val dailyAvg = weeklyTotal?.divide(BigDecimal("7"), 0, HALF_UP)
 
         AlertDialog(
             onDismissRequest = { cardioCalcDialog = null },
             title = { Text("有氧平摊计算器") },
             text = {
-                Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                     Text(
                         text = "$sportName（约 ${kcalPerHour.display(0)} kcal/小时）",
                         fontWeight = FontWeight.Bold,
@@ -452,25 +478,30 @@ fun ReferenceScreen(
                         value = hoursText,
                         onValueChange = { hoursText = it },
                         label = { Text("每周做几小时？") },
+                        keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
+                        isError = hoursText.isNotBlank() && hours == null,
                         singleLine = true,
                         modifier = Modifier.fillMaxWidth(),
                     )
                     Text(
-                        text = "每周总消耗 ${weeklyTotal.toPlainString()} kcal → 平摊到每天 ≈ ${dailyAvg.toPlainString()} kcal/天",
+                        text = if (weeklyTotal != null) "每周约 ${weeklyTotal.display(0)} kcal · 日均约 ${dailyAvg?.display(0)} kcal" else "请填 0–168 小时内的有效时长。",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.primary,
                         fontWeight = FontWeight.Bold,
                     )
+                    Text(if (cardioApplyToDraft) "先填入一键设置草稿，保存设置后生效。"
+                        else "从今天起使用这份预估，历史日记与手动目标保持不变。已安排的下周计划另行调整。", style = MaterialTheme.typography.bodyMedium)
                 }
             },
             confirmButton = {
                 Button(
+                    enabled = weeklyTotal != null,
                     onClick = {
-                        onApplyWeeklyCardio(weeklyTotal)
+                        onApplyWeeklyCardio(weeklyTotal!!)
                         cardioCalcDialog = null
                     }
                 ) {
-                    Text("填入我的每周有氧计划")
+                    Text(if (cardioApplyToDraft) "填入设置草稿" else "确认使用预估")
                 }
             },
             dismissButton = {

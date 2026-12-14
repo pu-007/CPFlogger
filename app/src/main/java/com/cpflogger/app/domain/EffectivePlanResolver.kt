@@ -43,6 +43,7 @@ object EffectivePlanResolver {
                 body = body ?: BodyProfile(plan.heightCm, plan.weightKg, plan.effectiveDate),
                 formulaVersion = plan.formulaVersion,
                 isPersisted = false,
+                energyEstimate = EnergyEstimate.from(plan),
             )
         }
         return Day(
@@ -76,6 +77,8 @@ object EffectivePlanResolver {
             weeklyCardioKcal = activePlan.weeklyCardioKcal,
             cuttingDeficitPercent = activePlan.cuttingDeficitPercent,
             bulkingSurplusPercent = activePlan.bulkingSurplusPercent,
+            bmrMethod = activePlan.bmrMethod,
+            leanMassKg = activePlan.leanMassKg,
         ) as? FormulaOutcome.Success ?: return null
 
         val dt = currentDayType ?: activePlan.defaultDayType
