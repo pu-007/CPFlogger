@@ -3,7 +3,11 @@ package com.cpflogger.app.ui.screens
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
+import com.cpflogger.app.ui.components.TargetPreview
+import com.cpflogger.app.ui.components.MeasurementFields
+import com.cpflogger.app.ui.components.PairedNumbers
+import com.cpflogger.app.ui.components.NumberField
+import com.cpflogger.app.ui.components.RatioFields
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -12,7 +16,6 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.platform.LocalUriHandler
-import androidx.compose.ui.text.font.FontFamily
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.unit.dp
 import com.cpflogger.app.domain.*
@@ -148,24 +151,9 @@ fun SettingsScreen(
         // ==================== 卡片一：身体资料与当前阶段 ====================
         SettingsCard(
             title = "身体资料与当前阶段",
-            subtitle = "算 BMI 只要身高体重；想让应用自动推荐配额，再补上年龄和阶段就行。",
+            subtitle = "身高、体重、年龄和训练习惯",
         ) {
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = heightText,
-                    onValueChange = { heightText = it },
-                    label = { Text("身高 (cm)") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f),
-                )
-                OutlinedTextField(
-                    value = weightText,
-                    onValueChange = { weightText = it },
-                    label = { Text("体重 (kg)") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f),
-                )
-            }
+            MeasurementFields(heightText, weightText, { heightText = it }, { weightText = it })
             if (heightCm != null && weightKg != null) {
                 val bp = BodyProfile(heightCm, weightKg, LocalDate.now())
                 Row(
@@ -184,39 +172,14 @@ fun SettingsScreen(
                         contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
                     ) { Text("ⓘ BMI 说明", style = MaterialTheme.typography.labelMedium) }
                 }
-                Text(
-                    text = "结合腰围、训练表现和长期变化选择阶段。",
-                    style = MaterialTheme.typography.labelMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
             }
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
-                    Gender.entries.forEach { g ->
-                        FilterChip(
-                            selected = gender == g,
-                            onClick = { gender = g },
-                            label = { Text(g.label) },
-                        )
-                    }
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Gender.entries.forEach { g ->
+                    FilterChip(selected = gender == g, onClick = { gender = g }, label = { Text(g.label) },
+                        modifier = Modifier.align(Alignment.CenterVertically))
                 }
-                OutlinedTextField(
-                    value = ageText,
-                    onValueChange = { ageText = it },
-                    label = { Text("年龄 (岁)") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f),
-                )
+                NumberField(ageText, { ageText = it }, "年龄 (岁)", Modifier.width(120.dp), integer = true, error = age == null)
             }
-            Text(
-                text = "仅用于按松松套表 Mifflin–St Jeor 公式计算基础代谢。",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
 
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
@@ -230,12 +193,6 @@ fun SettingsScreen(
                     )
                 }
             }
-            Text(
-                text = "💡 减脂看 1–2 周体重变化（两三天全是水钠波动）；增肌月增重男 ≤1kg、女 ≤0.5kg 才算干净。",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-
             Text("平时做力量训练吗", style = MaterialTheme.typography.labelLarge)
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 FilterChip(
@@ -249,11 +206,6 @@ fun SettingsScreen(
                     label = { Text("平时不练") },
                 )
             }
-            Text(
-                text = "💡 有力训会区分力训日（高碳水练后餐）与休息日（只降碳水，蛋白脂肪不变）。",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
             if (hasLifting) {
                 Text("力训基础（力训日额外加上训练消耗）", style = MaterialTheme.typography.labelLarge)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -267,33 +219,17 @@ fun SettingsScreen(
                 }
             }
 
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                OutlinedTextField(
-                    value = cardioText,
-                    onValueChange = { cardioText = it },
-                    label = { Text("每周有氧总消耗 (kcal/周)") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f),
-                )
-                FilledTonalButton(onClick = onOpenCardioSheet) {
-                    Text("去查有氧表")
-                }
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                NumberField(cardioText, { cardioText = it }, "每周有氧 (kcal)", Modifier.width(168.dp), error = decimal(cardioText) == null)
+                TextButton(onClick = onOpenCardioSheet, modifier = Modifier.align(Alignment.CenterVertically)) { Text("估算有氧") }
             }
-            Text(
-                text = "每周预估除以 7 分摊到每天，当前约 ${cardio.divide(BigDecimal("7"), 0, java.math.RoundingMode.HALF_UP)} kcal/天。周末可在日记里复盘实际量并调整下周。手动目标不会随有氧自动改变。",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+            Text("日均有氧 ${cardio.divide(BigDecimal("7"), 0, java.math.RoundingMode.HALF_UP)} kcal", style = MaterialTheme.typography.bodyLarge)
         }
 
         // ==================== 卡片二：每日热量与碳蛋脂目标 ====================
         SettingsCard(
             title = "每日热量与碳蛋脂目标",
-            subtitle = "你可以用松松套表公式自动算，也可以直接填自己定好的数字。",
+            subtitle = "自动计算或手动设置热量和比例",
         ) {
             FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 TargetMode.entries.forEach { m ->
@@ -309,26 +245,11 @@ fun SettingsScreen(
                 TargetMode.FORMULA_RECOMMENDED -> {
                     EnergyFormulaFields(bmrMethod, leanMassText, { bmrMethod = it }, { leanMassText = it },
                         { onOpenReference("好人松松/计算依据/公式与口径对照.md", "formula-choice") })
-                    if (phase == Phase.CUTTING) {
-                        OutlinedTextField(
-                            value = cutDeficitText,
-                            onValueChange = { cutDeficitText = it },
-                            label = { Text("减脂热量缺口百分比（默认少吃 %20）") },
-                            isError = !validEnergyPercentages,
-                            supportingText = { Text("相对于维持消耗，填写 0 到 100 之间的数字") },
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    } else {
-                        OutlinedTextField(
-                            value = bulkSurplusText,
-                            onValueChange = { bulkSurplusText = it },
-                            label = { Text("增肌热量盈余百分比（默认多吃 %5）") },
-                            isError = !validEnergyPercentages,
-                            singleLine = true,
-                            modifier = Modifier.fillMaxWidth(),
-                        )
-                    }
+                    val cutting = phase == Phase.CUTTING
+                    NumberField(if (cutting) cutDeficitText else bulkSurplusText,
+                        { if (cutting) cutDeficitText = it else bulkSurplusText = it },
+                        if (cutting) "减脂缺口 (%)" else "增肌盈余 (%)", Modifier.fillMaxWidth(),
+                        error = !validEnergyPercentages)
 
                     Surface(
                         color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
@@ -339,35 +260,10 @@ fun SettingsScreen(
                             when (val out = formulaPreview) {
                                 is FormulaOutcome.Success -> {
                                     LowEnergyTargetNote(if (hasLifting) minOf(out.trainingTarget.kcal, out.restTarget.kcal) else out.noLiftTarget.kcal) {
-                                        onOpenReference("好人松松/计算依据/公式与口径对照.md", "reading-notes")
+                                        onOpenReference("好人松松/计算依据/公式与口径对照.md", "low-energy")
                                     }
-                                    if (out.requiresManualForNoLiftBulking) {
-                                        Text(
-                                            "提示：原套表未单独列出「增肌且平时无力训」表格，以下按通用增肌扣脂比例推导，你也可切到手填比例微调。",
-                                            style = MaterialTheme.typography.labelMedium,
-                                            color = MaterialTheme.colorScheme.primary,
-                                        )
-                                    }
-                                    if (hasLifting) {
-                                        val t = out.trainingTarget
-                                        val r = out.restTarget
-                                        Text(
-                                            "力训日：${t.kcal.display(0)} kcal · 碳水 ${t.quotas.carbs.display()}g / 蛋白 ${t.quotas.protein.display()}g / 脂肪 ${t.quotas.fat.display()}g（供能比 ${t.ratioDisplay}）",
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                        )
-                                        Text(
-                                            "休息日：${r.kcal.display(0)} kcal · 碳水 ${r.quotas.carbs.display()}g / 蛋白 ${r.quotas.protein.display()}g / 脂肪 ${r.quotas.fat.display()}g（供能比 ${r.ratioDisplay}）",
-                                            style = MaterialTheme.typography.bodyMedium,
-                                        )
-                                    } else {
-                                        val d = out.noLiftTarget
-                                        Text(
-                                            "每日统一：${d.kcal.display(0)} kcal · 碳水 ${d.quotas.carbs.display()}g / 蛋白 ${d.quotas.protein.display()}g / 脂肪 ${d.quotas.fat.display()}g（供能比 ${d.ratioDisplay}）",
-                                            style = MaterialTheme.typography.bodyMedium,
-                                            fontWeight = FontWeight.SemiBold,
-                                        )
-                                    }
+                                    if (hasLifting) TargetPreview(out.restTarget, out.trainingTarget)
+                                    else TargetPreview(out.noLiftTarget)
                                 }
                                 is FormulaOutcome.QuotaConflict -> {
                                     Text(out.message, color = LocalCpfColors.current.gentleError)
@@ -382,56 +278,18 @@ fun SettingsScreen(
                 }
 
                 TargetMode.MANUAL_RATIO -> {
-                    Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                        OutlinedTextField(
-                            value = manualTrainKcal,
-                            onValueChange = { manualTrainKcal = it },
-                            label = { Text(if (hasLifting) "力训日热量 (kcal)" else "每日热量 (kcal)") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (hasLifting) {
-                            OutlinedTextField(
-                                value = manualRestKcal,
-                                onValueChange = { manualRestKcal = it },
-                                label = { Text("休息日热量 (kcal)") },
-                                singleLine = true,
-                                modifier = Modifier.weight(1f),
-                            )
-                        }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(ratioC, { ratioC = it }, label = { Text("碳水比") }, singleLine = true, modifier = Modifier.weight(1f))
-                        OutlinedTextField(ratioP, { ratioP = it }, label = { Text("蛋白比") }, singleLine = true, modifier = Modifier.weight(1f))
-                        OutlinedTextField(ratioF, { ratioF = it }, label = { Text("脂肪比") }, singleLine = true, modifier = Modifier.weight(1f))
-                    }
-                    targetsTriple?.first?.let { previewT ->
-                        Text(
-                            text = "约合每天 碳水 ${previewT.quotas.carbs.display()}g · 蛋白质 ${previewT.quotas.protein.display()}g · 脂肪 ${previewT.quotas.fat.display()}g",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                    }
+                    if (hasLifting) PairedNumbers(manualTrainKcal, { manualTrainKcal = it }, "力训日 (kcal)",
+                        manualRestKcal, { manualRestKcal = it }, "休息日 (kcal)")
+                    else NumberField(manualTrainKcal, { manualTrainKcal = it }, "每日热量 (kcal)", Modifier.fillMaxWidth())
+                    RatioFields(ratioC, ratioP, ratioF, { ratioC = it }, { ratioP = it }, { ratioF = it })
                 }
 
                 TargetMode.MANUAL_PER_KG -> {
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(cPerKgTrain, { cPerKgTrain = it }, label = { Text(if (hasLifting) "力训碳 g/kg" else "碳水 g/kg") }, singleLine = true, modifier = Modifier.weight(1f))
-                        if (hasLifting) {
-                            OutlinedTextField(cPerKgRest, { cPerKgRest = it }, label = { Text("休息碳 g/kg") }, singleLine = true, modifier = Modifier.weight(1f))
-                        }
-                    }
-                    Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                        OutlinedTextField(pPerKg, { pPerKg = it }, label = { Text("蛋白 g/kg") }, singleLine = true, modifier = Modifier.weight(1f))
-                        OutlinedTextField(fixedFatG, { fixedFatG = it }, label = { Text("固定脂肪 g") }, singleLine = true, modifier = Modifier.weight(1f))
-                    }
-                    targetsTriple?.first?.let { tTarget ->
-                        Text(
-                            text = "按当前 ${weightKg?.display()} kg 算：碳水 ${tTarget.quotas.carbs.display()}g · 蛋白质 ${tTarget.quotas.protein.display()}g · 脂肪 ${tTarget.quotas.fat.display()}g，共 ${tTarget.kcal.display(0)} kcal（供能比 ${tTarget.ratioDisplay}）",
-                            style = MaterialTheme.typography.bodyMedium,
-                            color = MaterialTheme.colorScheme.primary,
-                        )
-                    }
+                    weightKg?.let { Text("按 ${it.display()} kg 计算") }
+                    if (hasLifting) PairedNumbers(cPerKgTrain, { cPerKgTrain = it }, "力训碳水 g/kg",
+                        cPerKgRest, { cPerKgRest = it }, "休息碳水 g/kg")
+                    else NumberField(cPerKgTrain, { cPerKgTrain = it }, "碳水 g/kg", Modifier.fillMaxWidth())
+                    PairedNumbers(pPerKg, { pPerKg = it }, "蛋白质 g/kg", fixedFatG, { fixedFatG = it }, "固定脂肪 g")
                     TextButton(
                         onClick = { runCatching { uriHandler.openUri("https://www.bilibili.com/video/BV1zu4m1N76R/?t=1020") } }
                     ) {
@@ -440,6 +298,10 @@ fun SettingsScreen(
                 }
             }
 
+            if (targetMode != TargetMode.FORMULA_RECOMMENDED && targetsTriple != null) {
+                if (hasLifting) TargetPreview(targetsTriple.second, targetsTriple.first)
+                else TargetPreview(targetsTriple.third)
+            }
             Button(
                 enabled = heightCm != null && weightKg != null && age != null && targetsTriple != null &&
                     decimal(cardioText) != null && validEnergyPercentages &&
@@ -487,19 +349,19 @@ fun SettingsScreen(
                         onSavePlan(newPlan, bodyChanged, if (isFirstTimePhase) phase else null)
                     }
                 },
-                shape = CircleShape,
+                shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 48.dp),
             ) {
-                Text("保存身体资料与每日目标（仅对今天及今后生效）", fontWeight = FontWeight.Bold)
+                Text("保存资料与目标 · 今天起生效", fontWeight = FontWeight.Bold)
             }
         }
 
-        // ==================== 卡片三：外部 AI 提示词与防少算系数 ====================
+        // ==================== 卡片三：AI 估餐与修正系数 ====================
         SettingsCard(
-            title = "外部 AI 提示词与防少算系数",
-            subtitle = "不用绑 API、不花冤枉钱。把提示词存进输入法快捷短语，哪个 AI 好用就用哪个。",
+            title = "AI 估餐与修正系数",
+            subtitle = "复制或编辑提示词，设置新餐的修正倍数。",
         ) {
             Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
@@ -512,43 +374,35 @@ fun SettingsScreen(
                         OutlinedTextField(
                             value = promptDraft,
                             onValueChange = { promptDraft = it },
-                            minLines = 7,
+                            minLines = 7, maxLines = 12,
                             modifier = Modifier.fillMaxWidth(),
                         )
-                        Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                             TextButton(onClick = { promptDraft = AiPromptDefaults.DEFAULT_PROMPT }) {
-                                Text("恢复默认提示词")
+                                Text("恢复默认")
                             }
-                            Spacer(Modifier.weight(1f))
                             OutlinedButton(onClick = { promptDraft = aiPrompt; editingPrompt = false }) { Text("取消") }
                             Button(onClick = { editingPrompt = false; onSavePrompt(promptDraft) }) { Text("保存") }
                         }
                     }
                 } else {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        Text(
-                            text = aiPrompt,
-                            style = MaterialTheme.typography.bodyMedium.copy(fontFamily = FontFamily.Monospace),
-                            maxLines = 8,
-                        )
+                        Text(if (aiPrompt == AiPromptDefaults.DEFAULT_PROMPT) "默认提示词 · 多角度估餐" else "自定义提示词",
+                            style = MaterialTheme.typography.titleMedium)
+                        Text("给 AI 发俯拍和侧面照，吃完再拍剩菜。复制最新估算框，回首页点「智能粘贴」。",
+                            style = MaterialTheme.typography.bodyLarge)
                     }
                 }
             }
 
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Button(onClick = { onCopyPrompt(aiPrompt) }, shape = CircleShape) {
-                    Text("📋 一键复制提示词", fontWeight = FontWeight.Bold)
+            if (!editingPrompt) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                Button(onClick = { onCopyPrompt(aiPrompt) }, shape = RoundedCornerShape(14.dp)) {
+                    Text("复制提示词", fontWeight = FontWeight.Bold)
                 }
-                FilledTonalButton(onClick = { promptDraft = aiPrompt; editingPrompt = !editingPrompt }, shape = CircleShape) {
-                    Text(if (editingPrompt) "收起编辑" else "编辑 / 恢复默认")
+                FilledTonalButton(onClick = { promptDraft = aiPrompt; editingPrompt = !editingPrompt }, shape = RoundedCornerShape(14.dp)) {
+                    Text("查看与编辑")
                 }
             }
-            Text(
-                text = "小技巧：推荐使用 Gemini 或蚂蚁阿福拍图估餐；提示词末尾已留 --- 换行补充区，粘贴后可直接语音补一句「米饭只吃一半/鸡腿去皮」。复制 AI 末尾代码块回 CPF 点「＋ 智能粘贴」1 秒入账（含可选膳食纤维、盐和氨基酸评分）。",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
 
             Row(
@@ -583,17 +437,17 @@ fun SettingsScreen(
                     }
                 },
                 enabled = activePlan != null && decimal(cutFactorText)?.signum() == 1 && decimal(bulkFactorText)?.signum() == 1,
-                shape = CircleShape,
+                shape = RoundedCornerShape(14.dp),
                 modifier = Modifier.fillMaxWidth(),
             ) {
-                Text("保存修正系数（仅影响新记的餐）")
+                Text("保存新餐系数")
             }
         }
 
         // ==================== 卡片四：每周提醒与 Markdown 数据备份 ====================
         SettingsCard(
             title = "每周提醒与 Markdown 数据备份",
-            subtitle = "所有记录都是你手机里的纯文本 Markdown 文件，随时整包带走。",
+            subtitle = "设置提醒、导入或导出日记",
         ) {
             Row(
                 Modifier.fillMaxWidth(),
@@ -682,7 +536,7 @@ fun SettingsScreen(
                 Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(2.dp)) {
                     Text("📥 从文件夹导入恢复", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
                     Text(
-                        "换手机或合并笔记时用。一样的记录不会重复导入，有冲突会先让你挑。",
+                        "自动跳过重复记录，冲突时可选择保留哪份。",
                         style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -705,7 +559,7 @@ private fun FactorPresetRow(
             listOf(
                 "1.00" to "原值 ×1.00",
                 "1.10" to "微调 ×1.10",
-                "1.20" to "防少算 ×1.20",
+                "1.20" to "×1.20",
                 "1.25" to "套表等效 ×1.25",
             ).forEach { (v, lbl) ->
                 FilterChip(

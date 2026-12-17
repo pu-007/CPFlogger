@@ -1,14 +1,16 @@
 package com.cpflogger.app.ui.components
 
 import androidx.compose.animation.animateContentSize
-import androidx.compose.foundation.BorderStroke
-import androidx.compose.foundation.background
-import androidx.compose.foundation.horizontalScroll
+import androidx.compose.foundation.Canvas
+import androidx.compose.ui.geometry.Offset
+import androidx.compose.ui.graphics.StrokeCap
+import androidx.compose.ui.graphics.drawscope.Stroke
+import java.time.LocalTime
+import java.time.format.DateTimeFormatter
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.foundation.clickable
 import androidx.compose.foundation.layout.*
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -16,24 +18,16 @@ import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
-import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
 import com.cpflogger.app.domain.*
-import com.cpflogger.app.domain.Target
-import com.cpflogger.app.ui.theme.LocalCpfColors
 import java.math.BigDecimal
 import java.time.LocalDate
 
-/**
- * Beginner Onboarding Guide Card on the Day screen:
- * - Recommends Gemini or 蚂蚁阿福 (higher estimation accuracy)
- * - Explains cross-checking discrepancy between AIs (ask AI to explain e.g. rice volume or cooking oil)
- * - Reminds users to add manual/voice context after pasting the prompt (e.g. "米饭只吃了一半 / 后来加了一碗")
- */
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun BeginnerOnboardingCard(
@@ -76,254 +70,144 @@ fun BeginnerOnboardingCard(
             }
 
             if (expanded) {
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    RichMarkdownText(
-                        text = "拍照交给你常用的 AI 估算，补充实际吃了多少、是否去皮或喝汤。",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    RichMarkdownText(
-                        text = "复制下方提示词给 AI，再把结果里的碳水、蛋白质、脂肪克数复制回来。",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurface,
-                    )
-                    Text(
-                        text = "点底部「智能粘贴」即可记一餐，也可以手动输入。",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
+                Text("俯拍整餐，再从侧面拍一张。把照片和提示词发给 AI，告诉它你吃了多少。复制结果框里的那一行，点「智能粘贴」。",
+                    style = MaterialTheme.typography.bodyLarge)
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Button(
                         onClick = onCopyPrompt,
-                        shape = CircleShape,
+                        shape = RoundedCornerShape(12.dp),
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                    ) { Text("📋 一键复制防坑提示词") }
+                    ) { Text("复制估餐提示词") }
                     if (onQuickSetup != null) FilledTonalButton(
                         onClick = onQuickSetup,
-                        shape = CircleShape,
+                        shape = RoundedCornerShape(12.dp),
                         contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                    ) { Text("⚡ 30秒一键配额") }
+                    ) { Text("设置目标") }
                     OutlinedButton(
                         onClick = onOpenGuide,
-                        shape = CircleShape,
+                        shape = RoundedCornerShape(12.dp),
                         contentPadding = PaddingValues(horizontal = 12.dp, vertical = 6.dp),
-                    ) { Text("📚 食物定量速查") }
+                    ) { Text("食物定量速查") }
                 }
             }
         }
     }
 }
 
-/**
- * Daily SongSong Science Quote Card with one-tap jump to bundled docs & timestamped Bilibili video.
- */
-@OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun DailyKnowledgeTipCard(
-    date: LocalDate,
-    onOpenReference: (path: String, anchor: String?) -> Unit,
-    onOpenVideo: (String) -> Unit,
-) {
+fun DailyKnowledgeTipCard(date: LocalDate, onOpenVideo: (String) -> Unit) {
     var offset by rememberSaveable(date.toString()) { mutableIntStateOf(0) }
-    val tip = remember(date, offset) { SongSongKnowledgeBase.dailyTipFor(date, offset) }
-
-    Surface(
-        color = MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = RoundedCornerShape(16.dp),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("🌱 每日一句 · ${tip.badge}", modifier = Modifier.weight(1f),
-                    style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                TextButton(
-                    onClick = { offset = (offset + 1) % SongSongKnowledgeBase.DAILY_TIPS.size },
-                    contentPadding = PaddingValues(horizontal = 8.dp, vertical = 0.dp),
-                ) {
-                    Text("换一条", style = MaterialTheme.typography.labelMedium)
+    var expanded by rememberSaveable(date.toString()) { mutableStateOf(false) }
+    val tip = SongSongKnowledgeBase.dailyTipFor(date, offset)
+    val scheme = MaterialTheme.colorScheme
+    Surface(shape = RoundedCornerShape(18.dp), color = scheme.secondaryContainer,
+        modifier = Modifier.fillMaxWidth().animateContentSize()) {
+        Column(Modifier.padding(horizontal = 16.dp, vertical = 6.dp)) {
+            Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                Text("🌱 每日一句", style = MaterialTheme.typography.titleSmall,
+                    color = scheme.onSecondaryContainer, modifier = Modifier.weight(1f))
+                TextButton(onClick = { offset = (offset + 1) % SongSongKnowledgeBase.DAILY_TIPS.size }) {
+                    Text("换一条")
                 }
             }
-            Text(
-                text = tip.quote,
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                TextButton(
-                    onClick = { onOpenReference(tip.refPath, tip.refAnchor) },
-                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                ) {
-                    Text("ⓘ 来源与说明", style = MaterialTheme.typography.labelMedium)
-                }
-                if (tip.videoUrl != null && tip.videoLabel != null) {
-                    TextButton(
-                        onClick = { onOpenVideo(tip.videoUrl) },
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                    ) {
-                        Text("${tip.videoLabel} ↗", style = MaterialTheme.typography.labelMedium)
-                    }
+            Text(tip.badge, style = MaterialTheme.typography.titleLarge)
+            Text(tip.quote, style = MaterialTheme.typography.bodyLarge, modifier = Modifier.padding(top = 6.dp))
+            if (expanded) {
+                HorizontalDivider(Modifier.padding(vertical = 12.dp), color = scheme.onSecondaryContainer.copy(alpha = 0.15f))
+                Text(tip.detail, style = MaterialTheme.typography.bodyLarge)
+            }
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "收起" else "展开讲讲 ▾") }
+                if (expanded && tip.videoUrl != null && tip.videoLabel != null) {
+                    TextButton(onClick = { onOpenVideo(tip.videoUrl) }) { Text("${tip.videoLabel} ↗") }
                 }
             }
         }
     }
 }
 
-/**
- * Dynamic-Island style segmented Morandi pill for a single macro nutrient (C / P / F):
- * Three adjacent segments of the same Morandi color family at 3 distinct luminance levels:
- *   [Label + Grams (Deep)] | [占已吃 % (Mid)] | [占配额 % (Light)]
- */
-@Composable
-fun MorandiMacroIslandPill(
-    symbol: String,
-    label: String,
-    gramsText: String,
-    eatenPercent: String,
-    quotaPercent: String,
-    deepBg: Color,
-    midBg: Color,
-    lightBg: Color,
-    deepFg: Color = MaterialTheme.colorScheme.onPrimary,
-    midFg: Color = MaterialTheme.colorScheme.onPrimary,
-    lightFg: Color,
-    modifier: Modifier = Modifier,
-) {
-    Surface(
-        shape = CircleShape,
-        border = BorderStroke(0.8.dp, deepBg.copy(alpha = 0.25f)),
-        modifier = modifier.fillMaxWidth(),
-    ) {
-        Row(
-            Modifier
-                .fillMaxWidth()
-                .height(IntrinsicSize.Min),
-            verticalAlignment = Alignment.CenterVertically,
-        ) {
-            // Segment 1: Nutrient name + grams (deepest tone)
-            Box(
-                modifier = Modifier
-                    .weight(1.5f)
-                    .fillMaxHeight()
-                    .background(deepBg)
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                contentAlignment = Alignment.CenterStart,
-            ) {
-                Text(
-                    text = "$symbol $label $gramsText",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.Bold,
-                    color = deepFg,
-                )
-            }
-            // Segment 2: 占已吃 % (medium tone)
-            Box(
-                modifier = Modifier
-                    .weight(0.95f)
-                    .fillMaxHeight()
-                    .background(midBg)
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = "已吃 $eatenPercent",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = midFg,
-                    maxLines = 1,
-                )
-            }
-            // Segment 3: 占配额 % (lightest tone)
-            Box(
-                modifier = Modifier
-                    .weight(0.95f)
-                    .fillMaxHeight()
-                    .background(lightBg)
-                    .padding(horizontal = 8.dp, vertical = 6.dp),
-                contentAlignment = Alignment.Center,
-            ) {
-                Text(
-                    text = "配额 $quotaPercent",
-                    style = MaterialTheme.typography.labelMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = lightFg,
-                    maxLines = 1,
-                )
-            }
-        }
-    }
-}
-
-@Composable
-private fun CompactPill(text: String, ink: Color, background: Color = ink.copy(alpha = 0.10f)) {
-    Surface(shape = CircleShape, color = background) {
-        Text(text, color = ink, style = MaterialTheme.typography.labelMedium, maxLines = 1,
-            modifier = Modifier.padding(horizontal = 8.dp, vertical = 4.dp))
-    }
-}
-
-@Composable
-private fun CompactPillRow(modifier: Modifier = Modifier, content: @Composable RowScope.() -> Unit) {
-    Row(modifier.fillMaxWidth().horizontalScroll(rememberScrollState()),
-        horizontalArrangement = Arrangement.spacedBy(5.dp),
-        verticalAlignment = Alignment.CenterVertically, content = content)
-}
-
-@Composable
-private fun differenceColor(direction: Int): Color {
-    val ext = LocalCpfColors.current
-    return when {
-        direction > 0 -> MaterialTheme.colorScheme.error
-        direction < 0 -> MaterialTheme.colorScheme.secondary
-        else -> MaterialTheme.colorScheme.primary
-    }
-}
-
-@Composable
-fun EnergyShareRow(macros: Macros, target: Target?, showShare: Boolean) {
-    val parts = macros.ratio.removePrefix("≈").split(':')
-    CompactPillRow {
-        NUTRIENT_LABELS.forEachIndexed { index, label ->
-            val difference = macros.shareDifference(index, target)
-            val sign = difference?.signum() ?: 0
-            val delta = when {
-                difference == null -> "—"
-                sign == 0 -> "持平"
-                sign > 0 -> "+${difference.display()}"
-                else -> difference.display()
-            }
-            val share = if (showShare) " ${parts.getOrNull(index) ?: "—"}" else ""
-            val comparison = if (difference == null && showShare) "" else " $delta"
-            CompactPill("$label$share$comparison", if (difference == null) MaterialTheme.colorScheme.onSurfaceVariant else differenceColor(sign))
-        }
-    }
-}
-
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun ScoreRow(scores: Map<MealMetric, Int>, modifier: Modifier = Modifier, showNumber: Boolean = true) {
-    CompactPillRow(modifier) {
+    FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         MealMetric.entries.forEach { metric ->
-            val score = scores[metric]
-            val band = score?.let(ScoreBand::of)
-            val color = when (band) {
-                ScoreBand.LOW -> differenceColor(-1)
-                ScoreBand.HIGH -> differenceColor(1)
-                ScoreBand.BALANCED -> differenceColor(0)
-                null -> MaterialTheme.colorScheme.onSurfaceVariant
-            }
-            val value = if (score == null) "—" else if (showNumber) "$score" else band!!.label
-            CompactPill("${metric.label} $value", color)
+            val score = scores[metric] ?: return@forEach
+            val value = if (showNumber) "$score 分" else ScoreBand.of(score).label
+            Text("${metric.label} $value", style = MaterialTheme.typography.bodyLarge,
+                color = MaterialTheme.colorScheme.onSurface)
         }
     }
 }
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
-fun MealEntryCardV2(
+private fun MealPortions(day: Day, meal: Meal) {
+    val scheme = MaterialTheme.colorScheme
+    val labels = listOf("热量") + NUTRIENT_LABELS
+    val amounts = listOf(meal.adjusted.kcal) + meal.adjusted.grams
+    val totals = listOf(day.total.kcal) + day.total.grams
+    val quotas = day.target?.let { listOf(it.kcal) + it.quota }
+    BoxWithConstraints(Modifier.fillMaxWidth()) {
+        val compact = maxWidth < 240.dp * LocalDensity.current.fontScale
+        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+            if (!compact) {
+                PortionLine("本餐", "占已吃", "占配额", header = true)
+            }
+            labels.forEachIndexed { index, label ->
+                val eaten = percent(amounts[index], totals[index])
+                val quota = percent(amounts[index], quotas?.get(index))
+                if (compact) {
+                    Text(label, style = MaterialTheme.typography.labelLarge)
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        Text("占已吃 $eaten", style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
+                        Text("占配额 $quota", style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
+                    }
+                } else {
+                    PortionLine(label, eaten, quota)
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun PortionLine(label: String, eaten: String, quota: String, header: Boolean = false) {
+    val style = if (header) MaterialTheme.typography.titleSmall else MaterialTheme.typography.bodyLarge
+    val color = if (header) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface
+    Row(Modifier.fillMaxWidth()) {
+        Text(label, Modifier.weight(1f), style = style, color = color)
+        Text(eaten, Modifier.weight(1f), style = style, color = color, textAlign = TextAlign.End)
+        Text(quota, Modifier.weight(1f), style = style, color = color, textAlign = TextAlign.End)
+    }
+}
+
+private val mealTimeFormat = DateTimeFormatter.ofPattern("HH:mm")
+
+@Composable
+internal fun MealTimeButton(time: LocalTime, onClick: () -> Unit) {
+    val ink = MaterialTheme.colorScheme.primary
+    Row(Modifier.clip(RoundedCornerShape(10.dp))
+        .clickable(onClickLabel = "修改用餐时间", role = Role.Button, onClick = onClick)
+        .heightIn(min = 48.dp).padding(end = 4.dp), verticalAlignment = Alignment.CenterVertically,
+        horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+        Canvas(Modifier.size(20.dp)) {
+            val stroke = 1.8.dp.toPx()
+            drawCircle(ink, radius = size.minDimension / 2 - stroke / 2, style = Stroke(stroke))
+            fun hand(turn: Double, length: Float) {
+                val angle = turn * 2 * kotlin.math.PI
+                val direction = Offset(kotlin.math.sin(angle).toFloat(), -kotlin.math.cos(angle).toFloat())
+                drawLine(ink, center, center + direction * length, stroke, StrokeCap.Round)
+            }
+            hand((time.hour % 12 + time.minute / 60.0) / 12, 4.dp.toPx())
+            hand(time.minute / 60.0, 6.dp.toPx())
+        }
+        Text(time.format(mealTimeFormat), style = MaterialTheme.typography.titleMedium, color = ink)
+    }
+}
+
+@OptIn(ExperimentalLayoutApi::class)
+@Composable
+fun MealEntryCard(
     day: Day,
     meal: Meal,
     expanded: Boolean,
@@ -334,95 +218,59 @@ fun MealEntryCardV2(
     onEditContent: () -> Unit,
     onDelete: () -> Unit,
 ) {
-    val ext = LocalCpfColors.current
-
-    Surface(
-        onClick = onToggleExpand,
-        color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(18.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .animateContentSize(),
-    ) {
-        Column(
-            Modifier.padding(14.dp),
-            verticalArrangement = Arrangement.spacedBy(8.dp),
-        ) {
+    val scheme = MaterialTheme.colorScheme
+    val energy = "${meal.adjusted.kcal.display(0)} kcal"
+    Surface(onClick = onToggleExpand, color = scheme.surface, shape = RoundedCornerShape(18.dp),
+        modifier = Modifier.fillMaxWidth().animateContentSize()) {
+        Column(Modifier.padding(start = 16.dp, end = 16.dp, top = 8.dp, bottom = 16.dp),
+            verticalArrangement = Arrangement.spacedBy(10.dp)) {
             BoxWithConstraints(Modifier.fillMaxWidth()) {
-                val separateEnergy = maxWidth < 300.dp || LocalDensity.current.fontScale > 1.3f
-                Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                    ) {
-                        Surface(onClick = onQuickEditTime, shape = CircleShape,
-                            color = MaterialTheme.colorScheme.primaryContainer) {
-                            Text("🕒 ${meal.time}", style = MaterialTheme.typography.labelMedium,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                                modifier = Modifier.padding(horizontal = 10.dp, vertical = 12.dp))
-                        }
-                        Text(
-                            text = meal.note.ifBlank { "未命名餐次" },
-                            style = MaterialTheme.typography.titleMedium,
-                            maxLines = if (expanded) Int.MAX_VALUE else 2,
-                            overflow = TextOverflow.Ellipsis,
-                            modifier = Modifier.weight(1f),
-                        )
-                        if (!separateEnergy) Text(
-                            text = "${meal.adjusted.kcal.display(0)} kcal",
-                            style = MaterialTheme.typography.bodyLarge,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Text(
-                            text = if (expanded) "▴" else "▾",
-                            style = MaterialTheme.typography.titleMedium,
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                        )
+                val scale = LocalDensity.current.fontScale
+                val separateEnergy = maxWidth < 316.dp * scale
+                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
+                        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        MealTimeButton(meal.time, onQuickEditTime)
+                        Text(meal.note.ifBlank { "未命名餐次" }, style = MaterialTheme.typography.titleMedium,
+                            maxLines = if (expanded) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis,
+                            modifier = Modifier.weight(1f))
+                        if (!separateEnergy) Text(energy, style = MaterialTheme.typography.titleMedium)
+                        Text(if (expanded) "▴" else "▾", color = scheme.onSurfaceVariant)
                     }
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                        if (separateEnergy) CompactPill("🔥 ${meal.adjusted.kcal.display(0)} kcal", MaterialTheme.colorScheme.onSurfaceVariant)
-                        CompactPill("🍚 碳水 ${meal.adjusted.carbs.display()} g", ext.carbsDeep, ext.carbsLight)
-                        CompactPill("🥚 蛋白质 ${meal.adjusted.protein.display()} g", ext.proteinDeep, ext.proteinLight)
-                        CompactPill("🥑 脂肪 ${meal.adjusted.fat.display()} g", ext.fatDeep, ext.fatLight)
-                    }
+                    if (separateEnergy) Text(energy, style = MaterialTheme.typography.titleSmall)
+                    MacroAmounts(meal.adjusted)
                 }
             }
             if (expanded) {
-                CompactPillRow {
-                    val ink = MaterialTheme.colorScheme.onSurfaceVariant
-                    CompactPill("已吃 ${percent(meal.adjusted.kcal, day.total.kcal)}", ink)
-                    CompactPill("配额 ${percent(meal.adjusted.kcal, day.target?.kcal)}", ink)
-                    CompactPill("系数 ×${meal.factor.display(2)}", ink)
-                }
-                val ratioLabel = if (meal.adjusted.ratio.startsWith("≈")) "本餐近似供能比" else "本餐供能比"
-                Text(if (day.target == null) ratioLabel else "$ratioLabel · 与目标相差的百分点",
-                    style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                EnergyShareRow(meal.adjusted, day.target, showShare = true)
-
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    day.details(meal).forEach { detail ->
-                        Text(detail, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                    }
-                }
-
-                if (meal.extras.scores.isNotEmpty()) {
-                    ScoreRow(meal.extras.scores)
-                }
-                meal.extras.vitaminHints?.let { VitaminHintRow(it) }
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-                    TextButton(onClick = onQuickEditTime) { Text("改时间") }
+                HorizontalDivider(color = scheme.outlineVariant)
+                val exact = meal.factor.compareTo(BigDecimal.ONE) == 0
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     TextButton(onClick = onQuickEditName) { Text("改菜名") }
-                    TextButton(onClick = onToggleExactFactor) {
-                        Text(if (meal.factor.compareTo(BigDecimal.ONE) == 0) "恢复系数" else "按原值 ×1.00")
+                    if (!exact || day.factor.compareTo(BigDecimal.ONE) != 0) {
+                        TextButton(onClick = onToggleExactFactor) { Text(if (exact) "用系数" else "按原值") }
                     }
-                    TextButton(onClick = onEditContent) { Text("编辑明细") }
-                    TextButton(
-                        onClick = onDelete,
-                        colors = ButtonDefaults.textButtonColors(contentColor = ext.gentleError),
-                    ) { Text("删除") }
+                    TextButton(onClick = onEditContent) { Text("编辑") }
+                    TextButton(onClick = onDelete, colors = ButtonDefaults.textButtonColors(contentColor = scheme.error)) {
+                        Text("删除")
+                    }
                 }
+                MealPortions(day, meal)
+                HorizontalDivider(color = scheme.outlineVariant)
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    Text("供能比 ${meal.adjusted.ratio}", style = MaterialTheme.typography.titleSmall)
+                    Text(if (exact) "按原值" else "${meal.raw.kcal.display(0)} kcal × ${meal.factor.display(2)}",
+                        style = MaterialTheme.typography.titleSmall)
+                }
+                if (meal.extras.scores.isNotEmpty()) ScoreRow(meal.extras.scores)
+                val details = listOfNotNull(
+                    meal.extras.fiberG?.let { "纤维 ${it.display()} g" },
+                    meal.extras.oilG?.let { "烹调油 ${it.display()} g" },
+                    meal.extras.aminoAcids.takeIf { it.isNotBlank() && it != "未知" }?.let { "蛋白来源 $it" },
+                )
+                if (details.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
+                    details.forEach { Text(it, style = MaterialTheme.typography.bodyLarge) }
+                }
+                meal.extras.vitaminHints?.takeIf { it.isNotEmpty() }?.let { VitaminHintRow(it) }
             }
         }
     }
@@ -440,7 +288,7 @@ fun VitaminHintRow(vitamins: Set<Vitamin>) {
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Vitamin.entries.filter { it in vitamins }.forEach { Text("${it.name} · ${it.foodSources}") }
-                Text("这些代号仅提示本餐的食物来源可能偏少。结合几天饮食看搭配，单餐或照片无法判断身体是否缺乏；没有提示也不代表营养已齐全。不要仅凭代号自行补充维生素。",
+                Text("这餐里这些食物来源较少，接下来几天可以换着搭配。",
                     style = MaterialTheme.typography.bodySmall)
             }
         },

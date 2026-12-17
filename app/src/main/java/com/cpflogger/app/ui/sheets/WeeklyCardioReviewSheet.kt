@@ -53,7 +53,6 @@ fun WeeklyCardioReviewSheet(
         ) {
             Text("本周有氧复盘", style = MaterialTheme.typography.titleLarge)
             Text("${weekEnd.minusDays(6).format(dateFormat)}至${weekEnd.format(dateFormat)}", style = MaterialTheme.typography.bodyMedium)
-            Text("这周一共做了多久有氧？", style = MaterialTheme.typography.bodyMedium)
             OutlinedTextField(value = minutesText, onValueChange = { minutesText = it }, label = { Text("实际有氧总时长（分钟）") },
                 supportingText = { Text(if (minutesText.isNotEmpty() && minutes == null) "请填写 0 到 10080 分钟" else "这周没有做有氧就填 0") }, singleLine = true,
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -70,9 +69,9 @@ fun WeeklyCardioReviewSheet(
                     Text("调整下周预估", modifier = Modifier.weight(1f).padding(top = 12.dp), style = MaterialTheme.typography.titleMedium)
                     Switch(checked = changeNext, onCheckedChange = { changeNext = it })
                 }
-                if (!changeNext && existing?.nextKcal != null) Text("已安排的下周计划继续生效，本次只保存实际记录。", style = MaterialTheme.typography.bodyMedium)
+                if (!changeNext && existing?.nextKcal != null) Text("沿用已安排的下周计划。", style = MaterialTheme.typography.bodyMedium)
                 if (changeNext) {
-                    Text("从 ${nextMonday.format(dateFormat)}起生效。这里只更新后续默认计划，已保存的日记保持原样。", style = MaterialTheme.typography.bodyMedium)
+                    Text("新计划从 ${nextMonday.format(dateFormat)}起生效。", style = MaterialTheme.typography.bodyMedium)
                     OutlinedTextField(value = nextMinutesText, onValueChange = { nextMinutesText = it }, label = { Text("下周预计时长（分钟，可不填）") },
                         supportingText = { if (nextMinutesText.isNotEmpty() && nextMinutes == null) Text("请填写 0 到 10080 分钟") },
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Number),
@@ -81,7 +80,7 @@ fun WeeklyCardioReviewSheet(
                         keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal),
                         singleLine = true, isError = nextKcal == null, modifier = Modifier.fillMaxWidth())
                     Text(if (nextPlan.targetMode == TargetMode.FORMULA_RECOMMENDED) "有氧按 7 天分摊后参与目标计算。"
-                        else "你使用手动目标，有氧预估更新后，手动热量与配额保持不变。", style = MaterialTheme.typography.bodyMedium,
+                        else "手动目标保持原值。", style = MaterialTheme.typography.bodyMedium,
                         color = MaterialTheme.colorScheme.onSurfaceVariant)
                     preview?.getOrNull()?.let { plan ->
                         Text("下周${plan.defaultDayType.shortLabel}目标 ${plan.targetFor(plan.defaultDayType).kcal.display(0)} kcal", style = MaterialTheme.typography.bodyMedium)
@@ -90,8 +89,8 @@ fun WeeklyCardioReviewSheet(
                 }
             }
             TextButton(onClick = { showExplanation = !showExplanation }) { Text(if (showExplanation) "收起说明" else "ⓘ 复盘如何生效") }
-            if (showExplanation) Text("复盘时的周预估为 ${(existing?.plannedKcal ?: plannedKcal).display(0)} kcal，各天按当时的预估分摊。实际记录用于回顾，不重算本周目标或缺口。时长不会直接换算成固定热量。历史周只能补记实际；下周计划从周一生效，已保存日记保持原样。本周尚未结束时可先记，周末再补齐。",
-                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            if (showExplanation) Text("本周预估 ${(existing?.plannedKcal ?: plannedKcal).display(0)} kcal，按 7 天分摊。实际运动量留作回顾，本周目标和缺口保持原值。",
+                style = MaterialTheme.typography.bodyLarge)
             Button(enabled = valid, onClick = {
                 onSave(WeeklyCardioReview(existing?.plannedKcal ?: plannedKcal, minutes!!, kcal,
                     if (changeNext) nextMinutes else existing?.nextMinutes,

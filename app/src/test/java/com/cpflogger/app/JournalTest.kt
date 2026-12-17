@@ -48,7 +48,53 @@ class JournalTest {
         assertEquals("3", sampleParsed.extras.fiberG!!.display())
         assertEquals("5", sampleParsed.extras.oilG!!.display())
         assertEquals(emptyMap<MealMetric, Int>(), parseMeal("1/2/3 | 膳食纤维评分:未知 盐评分:未知 氨基酸评分:未知 缺维:未知")!!.extras.scores)
-        assertEquals(sampleParsed, parseMeal(AiPromptDefaults.DEFAULT_PROMPT))
+        assertNull(parseMeal(AiPromptDefaults.DEFAULT_PROMPT))
+    }
+
+    @Test
+    fun aiEstimateSupportsFollowUpWithoutCountingUnknownAsZero() {
+        val prompt = AiPromptDefaults.DEFAULT_PROMPT
+        assertTrue(prompt.contains("每次回复") && prompt.contains("俯拍") && prompt.contains("侧面"))
+        assertFalse(listOf("钠", "mg", "毫克", "盐:").any { it in prompt })
+        val pending = "待补全，饭吃了几成？\n```text\n未知/30/10 #牛肉饭 | 盐评分:未知\n```"
+        assertNull(parseMeal(pending))
+        val correction = diagnoseMealInput(pending) as ParseMealResult.NeedsCorrection
+        assertEquals(CorrectionReason.MISSING_NUMBERS, correction.reason)
+        assertTrue(correction.message.contains("补齐"))
+        val updated = parseMeal(pending.replace("未知/", "60/"))!!
+        assertEquals("60/30/10", updated.raw.input())
+        assertTrue(updated.extras.scores.isEmpty())
+        val journal = Journal(folder.newFolder())
+        assertEquals(prompt, journal.loadPrompt())
+        journal.savePrompt("自己写的估餐提示词")
+        assertEquals("自己写的估餐提示词", journal.loadPrompt())
+    }
+
+    @Test
+    fun copiedInstructionsAndIncompleteFollowUpsNeverLogTheExample() {
+        val prompt = AiPromptDefaults.DEFAULT_PROMPT + "鸡腿去了皮，米饭吃了一半"
+        val custom = "按照片估算，格式如下\n```text\n10/20/30 #示例\n```"
+        assertTrue(isMealPrompt(prompt))
+        assertNull(parseMeal(prompt))
+        assertEquals(custom, mealInputText(custom, custom))
+        assertTrue(isMealPrompt(custom, custom))
+        val response = "$prompt\n```text\n40/25/8 #鸡腿饭\n```"
+        assertEquals("40/25/8", parseMeal(response)?.raw?.input())
+        assertNull(parseMeal("$response\n```text\n未知/25/8"))
+    }
+
+    @Test
+    fun newestEstimateWinsEvenWhenOnlyPartOfTheMealIsKnown() {
+        val first = "```text\n60/30/10 #牛肉饭\n```"
+        val draft = "60/未知/未知 #牛肉饭 | 盐评分:未知"
+        val conversation = "$first\n再看看剩下的肉\n```text\n$draft\n```"
+        assertNull(parseMeal(conversation))
+        val correction = diagnoseMealInput(conversation) as ParseMealResult.NeedsCorrection
+        assertEquals(draft, correction.rawInput)
+        assertTrue(correction.message.contains("蛋白质、脂肪"))
+        val final = parseMeal("$conversation\n```text\n60/20/8 #牛肉饭 | 盐评分:未知 油:未知 缺维:未知\n```")!!
+        assertEquals("60/20/8", final.raw.input())
+        assertTrue(final.extras.isEmpty)
     }
 
     @Test
@@ -126,6 +172,7 @@ class JournalTest {
             assertTrue(tip.refPath, source.isFile)
             tip.refAnchor?.let { anchor -> assertTrue("${tip.id}#$anchor", source.readText().contains("<!-- cpf:anchor=$anchor -->")) }
             assertTrue(tip.quote.length in 10..140)
+            assertTrue(tip.id, tip.detail.length > tip.quote.length)
         }
         assertEquals(tips.size, (0 until tips.size).map { SongSongKnowledgeBase.dailyTipFor(date, it).id }.toSet().size)
         assertEquals(SongSongKnowledgeBase.dailyTipFor(date), SongSongKnowledgeBase.dailyTipFor(date, tips.size))
@@ -224,6 +271,31 @@ class JournalTest {
         assertEquals(3, recordingStreak(summaries, date))
         assertEquals(1, recordingStreak(summaries, date.plusDays(1)))
         assertEquals(0, recordingStreak(emptyList(), date))
+        val week = recordingWeek(summaries, date, date)
+        assertEquals(date.minusDays(3), week.dates.first())
+        assertEquals(date.plusDays(3), week.dates.last())
+        assertEquals(3, week.recorded.size)
+        assertFalse(date.plusDays(1) in week.recorded)
+    }
+
+    @Test
+    fun intakeStatsPairEstimatesWithRecordedDaysAndSkipGaps() {
+        val lunch = DaySummary(date, 1, Macros(listOf(60, 30, 10).map(Int::toBigDecimal)),
+            BigDecimal("900"), false, false, null, null, null, maintenanceKcal = BigDecimal("1200"))
+        val gap = lunch.copy(date = date.plusDays(1), mealCount = 0, adjustedMacros = Macros.ZERO)
+        val legacy = lunch.copy(date = date.plusDays(2), mealCount = 2,
+            adjustedMacros = lunch.adjustedMacros.scale(BigDecimal("3")), targetKcal = null, maintenanceKcal = null)
+        val extra = legacy.copy(date = date.plusDays(3), maintenanceKcal = BigDecimal("1000"))
+        assertNull(intakeStats(listOf(gap)))
+        val stats = intakeStats(listOf(lunch, gap, legacy, extra))!!
+        assertEquals(3, stats.days)
+        assertEquals(5, stats.meals)
+        assertEquals("1050", stats.dailyMacros.kcal.display(0))
+        assertEquals("%50", stats.targetCompletion)
+        assertEquals(2, stats.estimateDays)
+        assertEquals("200", stats.averageDeficit!!.display(0))
+        assertEquals(1, stats.planDays)
+        assertEquals("300", stats.averagePlannedDeficit!!.display(0))
     }
 
     @Test
@@ -619,7 +691,7 @@ class JournalTest {
         for (bad in listOf("-1", "6", "2.5", "2g", "")) {
             assertNull(parseMeal("1/2/3 | 盐评分:$bad"))
         }
-        assertEquals(listOf("不足", "不足", "刚好", "刚好", "过多", "过多"),
+        assertEquals(listOf("偏少", "偏少", "适中", "适中", "偏多", "偏多"),
             (0..5).map { ScoreBand.of(it).label })
         restored.update(date) { it.put(saved.copy(extras = second)) }
         assertEquals(1, restored.importMarkdownMap(journal.exportAllMarkdownFiles()).conflicts.size)

@@ -39,3 +39,39 @@ fun nearestChartIndex(position: Float, width: Float, padding: Float, count: Int)
     val fraction = ((position - padding) / (width - padding * 2).coerceAtLeast(1f)).coerceIn(0f, 1f)
     return kotlin.math.round(fraction * (count - 1)).toInt()
 }
+
+/** A positive balance here means a deficit. Each comparison uses only its paired dates. */
+data class IntakeStats(
+    val days: Int,
+    val meals: Int,
+    val dailyMacros: Macros,
+    val targetDays: Int,
+    val targetCompletion: String?,
+    val estimateDays: Int,
+    val averageDeficit: BigDecimal?,
+    val planDays: Int,
+    val averagePlannedDeficit: BigDecimal?,
+)
+
+fun intakeStats(summaries: List<DaySummary>): IntakeStats? {
+    val recorded = summaries.filter { it.mealCount > 0 }
+    if (recorded.isEmpty()) return null
+    val total = recorded.fold(Macros.ZERO) { sum, day -> sum + day.adjustedMacros }
+    val targets = recorded.filter { it.targetKcal?.signum() == 1 }
+    val estimates = recorded.filter { it.maintenanceKcal?.signum() == 1 }
+    val plans = estimates.filter { it.targetKcal?.signum() == 1 }
+    fun average(days: List<DaySummary>, value: (DaySummary) -> BigDecimal): BigDecimal? =
+        if (days.isEmpty()) null else days.sumOf(value).divide(days.size.toBigDecimal(), MathContext.DECIMAL128)
+    return IntakeStats(
+        days = recorded.size,
+        meals = recorded.sumOf { it.mealCount },
+        dailyMacros = Macros(total.grams.map { it.divide(recorded.size.toBigDecimal(), MathContext.DECIMAL128) }),
+        targetDays = targets.size,
+        targetCompletion = if (targets.isEmpty()) null else percent(
+            targets.sumOf { it.adjustedMacros.kcal }, targets.sumOf { requireNotNull(it.targetKcal) }),
+        estimateDays = estimates.size,
+        averageDeficit = average(estimates) { requireNotNull(it.maintenanceKcal) - it.adjustedMacros.kcal },
+        planDays = plans.size,
+        averagePlannedDeficit = average(plans) { requireNotNull(it.maintenanceKcal) - requireNotNull(it.targetKcal) },
+    )
+}

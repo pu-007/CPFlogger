@@ -152,33 +152,35 @@ private fun parseSingleMealLine(line: String): Parsed? {
     return Parsed(Macros(grams), cleanNote, extras)
 }
 
-fun parseMeal(input: String): Parsed? {
+fun isMealPrompt(input: String, customPrompt: String = ""): Boolean {
     val trimmed = input.trim()
-    if (trimmed.isEmpty()) return null
+    if (trimmed.isEmpty()) return false
+    if (trimmed == customPrompt.trim()) return true
+    val prompt = AiPromptDefaults.DEFAULT_PROMPT.trimEnd()
+    return trimmed.startsWith(prompt) && trimmed.indexOf("```", startIndex = prompt.length) < 0
+}
 
-    // 1. Prefer fenced Markdown code blocks (e.g. ```text\n60/30/10 #牛肉饭 | 纤维:4g 油:8g\n```) from AI replies.
-    val fencedMatches = CODE_FENCE_REGEX.findAll(trimmed).toList()
-    if (fencedMatches.isNotEmpty()) {
-        for (block in fencedMatches.asReversed()) {
-            val innerLines = block.groupValues[1].lines().map(String::trim).filter(String::isNotEmpty)
-            if (innerLines.size == 1) {
-                parseSingleMealLine(innerLines.first())?.let { return it }
-            }
-        }
-    }
+fun mealInputText(input: String, customPrompt: String = ""): String {
+    val trimmed = input.trim()
+    if (isMealPrompt(trimmed, customPrompt)) return trimmed
+    val last = CODE_FENCE_REGEX.findAll(trimmed).lastOrNull() ?: return trimmed
+    if (trimmed.indexOf("```", last.range.last + 1) >= 0) return trimmed
+    return last.groupValues[1].trim()
+}
 
-    // 2. Direct single-line syntax (strict whole-line validation).
-    if ('\n' !in trimmed && '\r' !in trimmed) {
-        return parseSingleMealLine(trimmed)
-    }
-    return null
+fun parseMeal(input: String): Parsed? {
+    val line = mealInputText(input)
+    if ('\n' in line || '\r' in line) return null
+    return parseSingleMealLine(line)
 }
 
 fun diagnoseMealInput(input: String): ParseMealResult {
     parseMeal(input)?.let { return ParseMealResult.Success(it.raw, it.note, it.extras) }
-
-    val candidate = CODE_FENCE_REGEX.findAll(input).lastOrNull()?.groupValues?.get(1)?.trim()
-        ?: input.trim()
+    val candidate = mealInputText(input)
+    if (isMealPrompt(candidate)) {
+        return ParseMealResult.NeedsCorrection(candidate, CorrectionReason.EMPTY_OR_UNRELATED,
+            "把提示词和照片发给 AI，再粘贴它回复的估算框。")
+    }
     val beforePipe = candidate.substringBefore('|').substringBefore('｜').trim()
     val valuesPart = beforePipe.substringBefore('#').substringBefore('＃').trim()
 
@@ -186,18 +188,28 @@ fun diagnoseMealInput(input: String): ParseMealResult {
     if (readMealExtras(extrasPart) == null) {
         return ParseMealResult.NeedsCorrection(input, CorrectionReason.INVALID_SCORE, "评分请填 0 到 5，缺维请用 A、B1、B12、C 等代号，无法判断填未知。")
     }
+    if ("未知" in valuesPart) {
+        val fields = valuesPart.split('/', '／')
+        val missing = if (fields.size == 3) NUTRIENT_LABELS.filterIndexed { i, _ -> "未知" in fields[i] }
+            else NUTRIENT_LABELS
+        return ParseMealResult.NeedsCorrection(
+            rawInput = candidate,
+            reason = CorrectionReason.MISSING_NUMBERS,
+            message = "请补齐${missing.joinToString("、")}克数。给 AI 补张侧面照或说明吃了几成，再粘贴新结果。",
+        )
+    }
     if (valuesPart.isEmpty()) {
         return ParseMealResult.NeedsCorrection(
             rawInput = input,
             reason = CorrectionReason.EMPTY_OR_UNRELATED,
-            message = "剪贴板里好像还没有碳蛋脂数据，直接输三个克数就行 👇",
+            message = "依次填碳水、蛋白质和脂肪的克数。",
         )
     }
     if (Regex("kcal|千卡|大卡", RegexOption.IGNORE_CASE).containsMatchIn(valuesPart)) {
         return ParseMealResult.NeedsCorrection(
             rawInput = candidate,
             reason = CorrectionReason.HAS_KCAL_UNIT,
-            message = "检测到热量单位 kcal，这里三个数统一填「克数（g）」，热量会自动帮你算哦。",
+            message = "请填克数，热量会自动计算。",
         )
     }
     val rangeMatch = Regex("([0-9]+(?:\\.[0-9]+)?)\\s*[-~～–—至]\\s*([0-9]+(?:\\.[0-9]+)?)").find(valuesPart)
@@ -218,17 +230,17 @@ fun diagnoseMealInput(input: String): ParseMealResult {
         count == 1 -> ParseMealResult.NeedsCorrection(
             rawInput = candidate,
             reason = CorrectionReason.MISSING_NUMBERS,
-            message = "还差蛋白质和脂肪 2 个数字，格式是「碳水/蛋白/脂肪」哦。",
+            message = "接着填蛋白质和脂肪克数。",
         )
         count == 2 -> ParseMealResult.NeedsCorrection(
             rawInput = candidate,
             reason = CorrectionReason.MISSING_NUMBERS,
-            message = "还差第 3 个数字（脂肪克数），格式是「碳水/蛋白/脂肪」哦。",
+            message = "再填脂肪克数。",
         )
         count >= 4 -> ParseMealResult.NeedsCorrection(
             rawInput = candidate,
             reason = CorrectionReason.TOO_MANY_NUMBERS,
-            message = "读到了 $count 个数字，井号 # 前面只留「碳水/蛋白/脂肪」三个克数就行，热量会自动帮你算。",
+            message = "在 # 前只保留碳水、蛋白质和脂肪三个克数。",
         )
         else -> ParseMealResult.NeedsCorrection(
             rawInput = candidate,

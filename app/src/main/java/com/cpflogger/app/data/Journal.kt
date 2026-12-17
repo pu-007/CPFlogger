@@ -261,6 +261,7 @@ class Journal(val root: File) {
                 dayType = day?.dayType,
                 searchKeywords = keywords,
                 dailyScores = day?.dailyScores.orEmpty(),
+                maintenanceKcal = day?.energyEstimate?.maintenanceFor(day.dayType),
             )
         }
     }

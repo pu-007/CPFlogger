@@ -4,7 +4,6 @@ import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
-import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.text.input.KeyboardType
 import androidx.compose.ui.unit.dp
@@ -20,23 +19,21 @@ fun EnergyFormulaFields(
     onLeanMassChange: (String) -> Unit,
     onExplanation: () -> Unit,
 ) {
-    var expanded by rememberSaveable { mutableStateOf(false) }
-    Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-        TextButton(onClick = { expanded = !expanded }) {
-            Text(if (expanded) "收起公式选择" else "${method.label} · 选择")
+    Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
+        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            Text("代谢公式", style = MaterialTheme.typography.titleMedium,
+                modifier = Modifier.align(androidx.compose.ui.Alignment.CenterVertically))
+            TextButton(onClick = onExplanation) { Text("怎么选？") }
         }
-        if (expanded) {
-            Text("多数成年人先用 Mifflin。有可靠去脂体重的长期训练者，可比较 Cunningham。", style = MaterialTheme.typography.bodyMedium)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                BmrMethod.entries.forEach { candidate ->
-                    FilterChip(selected = method == candidate, onClick = { onMethodChange(candidate) }, label = { Text(candidate.label) })
-                }
+        FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            BmrMethod.entries.forEach { candidate ->
+                FilterChip(selected = method == candidate, onClick = { onMethodChange(candidate) },
+                    label = { Text(candidate.label.substringBefore(" · ")) })
             }
-            TextButton(onClick = onExplanation) { Text("ⓘ 人群与公式依据") }
         }
         if (method == BmrMethod.CUNNINGHAM) {
             OutlinedTextField(value = leanMassText, onValueChange = onLeanMassChange, label = { Text("去脂体重（kg）") },
-                supportingText = { Text("去脂体重不是体脂率，采用可靠测量值") },
+                supportingText = { Text("填写体测报告上的去脂体重") },
                 keyboardOptions = KeyboardOptions(keyboardType = KeyboardType.Decimal), singleLine = true,
                 isError = leanMassText.isNotBlank() && decimal(leanMassText)?.signum() != 1,
                 modifier = Modifier.fillMaxWidth())

@@ -21,15 +21,19 @@ import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.cpflogger.app.domain.*
 import com.cpflogger.app.ui.components.ScoreRow
+import com.cpflogger.app.ui.components.EnergyDetails
+import com.cpflogger.app.ui.components.MacroBreakdown
+import com.cpflogger.app.ui.components.balanceLabel
 import com.cpflogger.app.ui.theme.LocalCpfColors
 import java.math.BigDecimal
-import java.math.RoundingMode.HALF_UP
 import java.time.DayOfWeek
 import java.time.Instant
 import java.time.ZoneId
 import java.time.LocalDate
 import java.time.YearMonth
 import java.time.format.DateTimeFormatter
+import androidx.compose.foundation.gestures.detectTapGestures
+import androidx.compose.ui.input.pointer.pointerInput
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -40,80 +44,60 @@ fun StatsScreen(
     plans: List<PlanEntry>,
     onSelectDate: (LocalDate) -> Unit,
 ) {
-    var tab by rememberSaveable { mutableIntStateOf(0) } // 0: 日统计, 1: 周趋势, 2: 月趋势与热力图
+    var tab by rememberSaveable { mutableIntStateOf(if (day?.meals.isNullOrEmpty()) 1 else 0) }
     var currentMonthStr by rememberSaveable { mutableStateOf(YearMonth.now().toString()) }
     val currentMonth = remember(currentMonthStr) { YearMonth.parse(currentMonthStr) }
     val summaryMap = remember(summaries) { summaries.associateBy { it.date } }
 
-    Column(
-        Modifier
-            .fillMaxSize()
-            .verticalScroll(rememberScrollState())
-            .padding(16.dp),
-        verticalArrangement = Arrangement.spacedBy(16.dp),
-    ) {
-        FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-            listOf("当日", "近 7 天", "月度", "身体与档案").forEachIndexed { idx, label ->
-                FilterChip(
-                    selected = tab == idx,
-                    onClick = { tab = idx },
-                    label = { Text(label) },
-                )
-            }
-        }
-
-        val recordedDaysTotal = summaries.count { it.mealCount > 0 }
-        if (recordedDaysTotal <= 1) {
-            Surface(
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Text(
-                    text = if (recordedDaysTotal == 1) {
-                        "已点亮第 1 天 ✨ 再多记几天，这里就能连成漂亮的摄入趋势线啦。"
-                    } else {
-                        "还没有饮食打卡记录 🥗 回今日页记下第一顿饭即可点亮图表与热力图。"
-                    },
-                    style = MaterialTheme.typography.bodyMedium,
-                    modifier = Modifier.padding(14.dp),
-                )
-            }
-        }
-
-        when (tab) {
-            0 -> DayDetailCharts(day)
-            1 -> RangeTrendCard(
-                title = "近 7 天摄入与目标对照",
-                dates = (6 downTo 0).map { LocalDate.now().minusDays(it.toLong()) },
-                summaryMap = summaryMap,
-                onSelectDate = onSelectDate,
-            )
-            2 -> {
-                val monthDates = remember(currentMonth) {
-                    (1..currentMonth.lengthOfMonth()).map { currentMonth.atDay(it) }
+    Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
+        Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+            listOf("当日", "近7天", "月度", "身体").forEachIndexed { idx, label ->
+                val selected = idx == tab
+                Surface(onClick = { tab = idx }, shape = RoundedCornerShape(12.dp),
+                    color = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
+                    modifier = Modifier.weight(1f)) {
+                    Box(Modifier.heightIn(min = 48.dp), contentAlignment = Alignment.Center) {
+                        Text(label, style = MaterialTheme.typography.titleSmall)
+                    }
                 }
-                RangeTrendCard(
-                    title = "${currentMonth.year}年${currentMonth.monthValue}月 摄入概览",
-                    dates = monthDates,
-                    summaryMap = summaryMap,
-                    onSelectDate = onSelectDate,
-                )
-                CalendarHeatmapCard(
-                    yearMonth = currentMonth,
-                    summaryMap = summaryMap,
-                    onPrevMonth = { currentMonthStr = currentMonth.minusMonths(1).toString() },
-                    onNextMonth = { currentMonthStr = currentMonth.plusMonths(1).toString() },
-                    onSelectDate = onSelectDate,
-                )
             }
         }
+        val scroll = key(tab) { rememberScrollState() }
+        Column(Modifier.fillMaxWidth().verticalScroll(scroll), verticalArrangement = Arrangement.spacedBy(16.dp)) {
+            when (tab) {
+                0 -> DayDetailCharts(day)
+                1 -> RangeTrendCard(
+                    title = "近 7 天 · ${LocalDate.now().minusDays(6).format(DateTimeFormatter.ofPattern("M/d"))} – ${LocalDate.now().format(DateTimeFormatter.ofPattern("M/d"))}",
+                    dates = (6 downTo 0).map { LocalDate.now().minusDays(it.toLong()) },
+                    summaryMap = summaryMap,
+                    onSelectDate = onSelectDate,
+                )
+                2 -> {
+                    val monthDates = remember(currentMonth) {
+                        (1..currentMonth.lengthOfMonth()).map { currentMonth.atDay(it) }
+                    }
+                    RangeTrendCard(
+                        title = "${currentMonth.year}年${currentMonth.monthValue}月 摄入概览",
+                        dates = monthDates,
+                        summaryMap = summaryMap,
+                        onSelectDate = onSelectDate,
+                    )
+                    CalendarHeatmapCard(
+                        yearMonth = currentMonth,
+                        summaryMap = summaryMap,
+                        onPrevMonth = { currentMonthStr = currentMonth.minusMonths(1).toString() },
+                        onNextMonth = { currentMonthStr = currentMonth.plusMonths(1).toString() },
+                        onSelectDate = onSelectDate,
+                    )
+                }
+            }
 
-        if (tab == 3) {
-            BodyHistoryCard(measurements)
-            ProfileHistoryCard(plans)
+            if (tab == 3) {
+                BodyHistoryCard(measurements)
+                ProfileHistoryCard(plans)
+            }
+            Spacer(Modifier.height(24.dp))
         }
-        Spacer(Modifier.height(24.dp))
     }
 }
 
@@ -158,14 +142,18 @@ private fun BodyHistoryCard(measurements: List<MeasurementEntry>) {
     var metric by rememberSaveable { mutableIntStateOf(0) }
     var limit by rememberSaveable { mutableIntStateOf(8) }
     val latest = measurements.lastOrNull()
-    OutlinedCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
+    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surface) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("身高、体重与 BMI", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             if (latest == null) {
                 Text("在日记顶部点身高体重，即可添加第一条实测记录。")
                 return@Column
             }
-            Text("最新实测 · ${latest.heightCm.display()} cm · ${latest.weightKg.display()} kg · BMI ${latest.toBodyProfile().bmi.display()}")
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                StatValue("最新体重", "${latest.weightKg.display()} kg")
+                StatValue("身高", "${latest.heightCm.display()} cm")
+                StatValue("BMI", latest.toBodyProfile().bmi.display())
+            }
             Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 listOf("体重", "身高", "BMI").forEachIndexed { index, label ->
                     FilterChip(selected = metric == index, onClick = { metric = index }, label = { Text(label) })
@@ -193,7 +181,7 @@ private fun BodyHistoryCard(measurements: List<MeasurementEntry>) {
 private fun ProfileHistoryCard(plans: List<PlanEntry>) {
     var limit by rememberSaveable { mutableIntStateOf(5) }
     var expandedId by rememberSaveable { mutableStateOf("") }
-    OutlinedCard(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp)) {
+    Surface(Modifier.fillMaxWidth(), shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surface) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
             Text("饮食档案历史", style = MaterialTheme.typography.titleMedium, fontWeight = FontWeight.Bold)
             if (plans.isEmpty()) {
@@ -243,7 +231,6 @@ private fun DayDetailCharts(day: Day?) {
         Surface(
             color = MaterialTheme.colorScheme.surface,
             shape = RoundedCornerShape(20.dp),
-            border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
             modifier = Modifier.fillMaxWidth(),
         ) {
             Text(
@@ -265,33 +252,37 @@ private fun DayDetailCharts(day: Day?) {
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text(
-                text = "${day.date} · 分餐热量",
-                style = MaterialTheme.typography.titleMedium,
-            )
-            Text(
-                text = "柱形为各餐摄入，折线为累计摄入 · 左右滑动查看",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-
-            if (day.dailyScores.isNotEmpty()) ScoreRow(day.dailyScores, showNumber = false)
-
-            // Cumulative line by meal time + stacked bars per meal
-            val primaryColor = MaterialTheme.colorScheme.primary
-            val axisBase = maxOf(day.total.kcal, day.target?.kcal ?: BigDecimal.ZERO, BigDecimal("3000"))
-            val maxAxisKcal = axisBase.divide(BigDecimal("1000"), 0, java.math.RoundingMode.CEILING).multiply(BigDecimal("1000")).toFloat()
-            Text("纵轴 0–${maxAxisKcal.toInt()} kcal", style = MaterialTheme.typography.labelMedium)
-            Row(horizontalArrangement = Arrangement.spacedBy(16.dp)) {
-                Text("碳水", color = ext.carbs, style = MaterialTheme.typography.labelMedium)
-                Text("蛋白质", color = ext.protein, style = MaterialTheme.typography.labelMedium)
-                Text("脂肪", color = ext.fat, style = MaterialTheme.typography.labelMedium)
+            Text("${day.date} · ${day.meals.size} 餐", style = MaterialTheme.typography.titleMedium)
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                StatValue("已摄入", "${day.total.kcal.display(0)} kcal")
+                day.target?.let { target ->
+                    val left = target.kcal - day.total.kcal
+                    StatValue(if (left.signum() < 0) "超出目标" else "目标余量", "${left.abs().display(0)} kcal", MaterialTheme.colorScheme.tertiary)
+                }
             }
+            EnergyDetails(day)
+            Text("三项摄入与供能占比", style = MaterialTheme.typography.titleMedium)
+            MacroBreakdown(day.total)
+            if (day.dailyScores.isNotEmpty()) ScoreRow(day.dailyScores, showNumber = false)
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Text("每餐热量与累计摄入", style = MaterialTheme.typography.titleMedium)
+            // Cumulative line by meal time + stacked bars per meal
+            val primaryColor = MaterialTheme.colorScheme.onSurface
+            val axisBase = day.total.kcal.coerceAtLeast(BigDecimal.ONE)
+            val maxAxisKcal = axisBase.divide(BigDecimal("250"), 0, java.math.RoundingMode.CEILING).multiply(BigDecimal("250")).toFloat()
+            Text("累计折线 · 0–${maxAxisKcal.toInt()} kcal", style = MaterialTheme.typography.bodyLarge)
             Column(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState())) {
             Canvas(
                 modifier = Modifier
                     .width(mealSlotWidth * chartPoints.size)
                     .height(150.dp)
+                    .pointerInput(chartPoints) {
+                        detectTapGestures { offset ->
+                            val index = (offset.x * chartPoints.size / size.width).toInt().coerceIn(chartPoints.indices)
+                            selectedMealId = chartPoints[index].meal.id.toString()
+                        }
+                    }
             ) {
                 val count = day.meals.size
                 val slotW = size.width / count.coerceAtLeast(1)
@@ -358,16 +349,74 @@ private fun DayDetailCharts(day: Day?) {
                     modifier = Modifier.fillMaxWidth(),
                 ) {
                     Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                        Text(
-                            text = "${m.time} ${m.note.ifBlank { "餐次详情" }} · 计入 ${m.adjusted.kcal.display(0)} kcal（供能比 ${m.adjusted.ratio}）",
-                            style = MaterialTheme.typography.labelLarge,
-                            fontWeight = FontWeight.Bold,
-                        )
-                        Text(
-                            text = "碳水 ${m.adjusted.carbs.display()}g (${m.adjusted.energy[0].display(0)} kcal) · 蛋白质 ${m.adjusted.protein.display()}g (${m.adjusted.energy[1].display(0)} kcal) · 脂肪 ${m.adjusted.fat.display()}g (${m.adjusted.energy[2].display(0)} kcal)",
-                            style = MaterialTheme.typography.bodyMedium,
-                        )
+                        Text("${m.time}  ${m.note.ifBlank { "餐次详情" }}", style = MaterialTheme.typography.titleMedium)
+                        Text("${m.adjusted.kcal.display(0)} kcal · 占当日 ${percent(m.adjusted.kcal, day.total.kcal)}",
+                            style = MaterialTheme.typography.bodyLarge)
+                        Text("累计 ${chartPoints.first { it.meal.id == m.id }.cumulativeKcal.display(0)} kcal",
+                            style = MaterialTheme.typography.bodyLarge)
+                        MacroBreakdown(m.adjusted)
                     }
+                }
+            }
+        }
+    }
+}
+
+@Composable
+private fun StatValue(label: String, value: String, color: Color = MaterialTheme.colorScheme.primary) {
+    Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text(label, style = MaterialTheme.typography.bodyLarge)
+        Text(value, style = MaterialTheme.typography.titleLarge, color = color)
+    }
+}
+
+@Composable
+private fun PeriodOverview(stats: IntakeStats, days: Int) {
+    val scheme = MaterialTheme.colorScheme
+    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+        verticalArrangement = Arrangement.spacedBy(12.dp)) {
+        StatValue("日均摄入", "${stats.dailyMacros.kcal.display(0)} kcal")
+        StatValue("记录 ${stats.meals} 餐", "${stats.days} / $days 天", scheme.tertiary)
+    }
+    stats.targetCompletion?.let { completion ->
+        Text("已用目标热量 $completion · ${stats.targetDays} 天有目标", style = MaterialTheme.typography.bodyLarge)
+    }
+    stats.averageDeficit?.let { actual ->
+        Surface(color = scheme.primaryContainer, shape = RoundedCornerShape(14.dp)) {
+            FlowRow(Modifier.fillMaxWidth().padding(14.dp), horizontalArrangement = Arrangement.SpaceBetween,
+                verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                StatValue("记录日均${actual.balanceLabel()} · ${stats.estimateDays} 天", "${actual.abs().display(0)} kcal", scheme.onPrimaryContainer)
+                stats.averagePlannedDeficit?.let { plan ->
+                    StatValue("计划日均${plan.balanceLabel()} · ${stats.planDays} 天", "${plan.abs().display(0)} kcal", scheme.onPrimaryContainer)
+                }
+            }
+        }
+    }
+    Text("日均摄入与供能占比", style = MaterialTheme.typography.titleMedium)
+    MacroBreakdown(stats.dailyMacros)
+}
+
+@Composable
+private fun ScoreDistribution(recorded: List<DaySummary>) {
+    if (recorded.none { it.dailyScores.isNotEmpty() }) return
+    val ext = LocalCpfColors.current
+    val colors = listOf(ext.fat, ext.carbs, ext.protein)
+    HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+    Text("每餐评分的日均分布", style = MaterialTheme.typography.titleMedium)
+    FlowRow(horizontalArrangement = Arrangement.spacedBy(18.dp)) {
+        ScoreBand.entries.forEachIndexed { i, band -> LegendDot(colors[i], band.label) }
+    }
+    MealMetric.entries.forEach { metric ->
+        val counts = recorded.mapNotNull { it.dailyScores[metric] }.groupingBy { ScoreBand.of(it) }.eachCount()
+        if (counts.isNotEmpty()) {
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(metric.label, style = MaterialTheme.typography.titleSmall)
+                Text(ScoreBand.entries.mapNotNull { band -> counts[band]?.let { "${band.label} $it 天" } }.joinToString("  "),
+                    style = MaterialTheme.typography.bodyLarge)
+            }
+            Row(Modifier.fillMaxWidth().height(8.dp).clip(CircleShape)) {
+                ScoreBand.entries.forEachIndexed { i, band ->
+                    counts[band]?.let { Spacer(Modifier.fillMaxHeight().weight(it.toFloat()).background(colors[i])) }
                 }
             }
         }
@@ -386,63 +435,41 @@ private fun RangeTrendCard(
     val recorded = remember(dates, summaryMap) {
         dates.mapNotNull { summaryMap[it]?.takeIf { s -> s.mealCount > 0 } }
     }
-    val totalEaten = remember(recorded) {
-        recorded.fold(BigDecimal.ZERO) { acc, s -> acc + s.adjustedMacros.kcal }
-    }
-    val avgEaten = remember(recorded, totalEaten) {
-        if (recorded.isEmpty()) null
-        else totalEaten.divide(recorded.size.toBigDecimal(), 0, HALF_UP)
-    }
-    val pairedWithTarget = remember(recorded) {
-        recorded.filter { it.targetKcal != null && it.targetKcal.signum() > 0 }
-    }
-    val rangeCompletion = remember(pairedWithTarget) {
-        if (pairedWithTarget.isEmpty()) "—"
-        else {
-            val sumIn = pairedWithTarget.fold(BigDecimal.ZERO) { a, b -> a + b.adjustedMacros.kcal }
-            val sumT = pairedWithTarget.fold(BigDecimal.ZERO) { a, b -> a + (b.targetKcal ?: BigDecimal.ZERO) }
-            percent(sumIn, sumT)
-        }
-    }
-
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(20.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = Modifier.fillMaxWidth(),
-    ) {
-        Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            Text(title, style = MaterialTheme.typography.titleMedium)
-            Text(
-                text = "本区间 ${recorded.size}/${dates.size} 天有记录 · 记录日均 ${avgEaten?.toPlainString() ?: "—"} kcal · 总摄入 ${totalEaten.display(0)} kcal",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurface,
-            )
-            Text(
-                text = "区间目标完成度：$rangeCompletion（共 ${pairedWithTarget.size} 天含有效目标可对照，漏记日不按 0 拉低均值）",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-
-            Text("三项评分 · 按日统计", style = MaterialTheme.typography.titleSmall)
-            MealMetric.entries.forEach { metric ->
-                val scores = recorded.mapNotNull { it.dailyScores[metric] }
-                val days = scores.groupingBy { ScoreBand.of(it) }.eachCount()
-                val counts = ScoreBand.entries.joinToString(" · ") { "${it.label} ${days[it] ?: 0} 天" }
-                Text("${metric.label}   " + if (scores.isEmpty()) "暂无评分" else counts,
-                    style = MaterialTheme.typography.bodyMedium)
+    val stats = remember(recorded) { intakeStats(recorded) }
+    Surface(color = MaterialTheme.colorScheme.surface, shape = RoundedCornerShape(20.dp), modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(18.dp), verticalArrangement = Arrangement.spacedBy(14.dp)) {
+            Text(title, style = MaterialTheme.typography.titleLarge)
+            if (stats == null) {
+                Text("这段时间还没记餐。", style = MaterialTheme.typography.bodyLarge)
+                if (dates.size == 7) WeekDates(dates, onSelectDate)
+                return@Column
             }
-
+            PeriodOverview(stats, dates.size)
+            HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
+            Text("每天吃了多少", style = MaterialTheme.typography.titleMedium)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                LegendDot(ext.carbs, "碳水")
+                LegendDot(ext.protein, "蛋白质")
+                LegendDot(ext.fat, "脂肪")
+                if (stats.targetDays > 0) Text("┄ 目标", style = MaterialTheme.typography.bodyLarge)
+            }
             val maxKcal = remember(dates, summaryMap) {
                 val m1 = recorded.maxOfOrNull { it.adjustedMacros.kcal.toFloat() } ?: 0f
                 val m2 = dates.mapNotNull { summaryMap[it]?.targetKcal?.toFloat() }.maxOrNull() ?: 0f
                 maxOf(m1, m2, 1800f) * 1.15f
             }
 
+            Text("0–${maxKcal.toInt()} kcal", style = MaterialTheme.typography.bodyMedium)
             Canvas(
                 modifier = Modifier
                     .fillMaxWidth()
                     .height(130.dp)
+                    .pointerInput(dates, onSelectDate) {
+                        detectTapGestures { point ->
+                            val index = (point.x * dates.size / size.width).toInt().coerceIn(dates.indices)
+                            onSelectDate(dates[index])
+                        }
+                    }
             ) {
                 val n = dates.size
                 if (n == 0) return@Canvas
@@ -494,15 +521,21 @@ private fun RangeTrendCard(
                 }
             }
 
-            if (dates.size == 7) {
-                val fmt = remember { DateTimeFormatter.ofPattern("M/d") }
-                Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    dates.forEach { d ->
-                        TextButton(onClick = { onSelectDate(d) }, contentPadding = PaddingValues(2.dp)) {
-                            Text(d.format(fmt), style = MaterialTheme.typography.labelMedium)
-                        }
-                    }
-                }
+            if (dates.size == 7) WeekDates(dates, onSelectDate)
+            else Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                listOf(1, 8, 15, 22, dates.size).forEach { Text("${it}日", style = MaterialTheme.typography.bodyMedium) }
+            }
+            ScoreDistribution(recorded)
+        }
+    }
+}
+
+@Composable
+private fun WeekDates(dates: List<LocalDate>, onSelectDate: (LocalDate) -> Unit) {
+    Row(Modifier.fillMaxWidth()) {
+        dates.forEach { date ->
+            TextButton(onClick = { onSelectDate(date) }, contentPadding = PaddingValues(0.dp), modifier = Modifier.weight(1f)) {
+                Text("${date.dayOfMonth}日", style = MaterialTheme.typography.labelLarge)
             }
         }
     }
@@ -526,7 +559,6 @@ private fun CalendarHeatmapCard(
     Surface(
         color = MaterialTheme.colorScheme.surface,
         shape = RoundedCornerShape(20.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
@@ -537,7 +569,8 @@ private fun CalendarHeatmapCard(
             ) {
                 TextButton(onClick = onPrevMonth) { Text("◀ 上月") }
                 Text(
-                    text = "${yearMonth.year}年 ${yearMonth.monthValue}月 打卡热力图",
+                    text = "${yearMonth.year}年${yearMonth.monthValue}月",
+                    modifier = Modifier.weight(1f), textAlign = TextAlign.Center,
                     style = MaterialTheme.typography.titleMedium,
                     fontWeight = FontWeight.Bold,
                 )
@@ -622,17 +655,11 @@ private fun CalendarHeatmapCard(
                 }
             }
 
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text("图例：", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
                 LegendDot(ext.heatmapEmpty, "无记录")
                 LegendDot(ext.heatmapLevel1, "1餐")
                 LegendDot(ext.heatmapLevel2, "2餐")
                 LegendDot(ext.heatmapLevel3, "3+餐")
-                Text("空心框=仅测体重/备注 · 点任一格可查看或补记", style = MaterialTheme.typography.labelMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
             }
         }
     }
@@ -642,6 +669,6 @@ private fun CalendarHeatmapCard(
 private fun LegendDot(color: Color, label: String) {
     Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(4.dp)) {
         Box(Modifier.size(12.dp).clip(RoundedCornerShape(3.dp)).background(color))
-        Text(label, style = MaterialTheme.typography.labelMedium)
+        Text(label, style = MaterialTheme.typography.bodyLarge)
     }
 }

@@ -182,7 +182,7 @@ enum class MealMetric(val label: String) {
 }
 
 enum class ScoreBand(val label: String) {
-    LOW("不足"), BALANCED("刚好"), HIGH("过多");
+    LOW("偏少"), BALANCED("适中"), HIGH("偏多");
 
     companion object {
         fun of(score: Int): ScoreBand = when (score) {
@@ -304,6 +304,7 @@ data class DaySummary(
     val dayType: DayType?,
     val searchKeywords: String = "",
     val dailyScores: Map<MealMetric, Int> = emptyMap(),
+    val maintenanceKcal: BigDecimal? = null,
 )
 
 data class PlanEntry(

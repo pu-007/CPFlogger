@@ -3,7 +3,12 @@ package com.cpflogger.app.ui.sheets
 import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.rememberScrollState
-import androidx.compose.foundation.shape.CircleShape
+import com.cpflogger.app.ui.components.TargetPreview
+import com.cpflogger.app.ui.components.MacroAmounts
+import com.cpflogger.app.ui.components.MealTimeButton
+import com.cpflogger.app.ui.components.MeasurementFields
+import com.cpflogger.app.ui.components.NumberField
+import com.cpflogger.app.ui.components.RatioFields
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.foundation.verticalScroll
 import androidx.compose.material3.*
@@ -80,7 +85,7 @@ fun QuickSetupBottomSheet(
     val factor = decimal(factorText)?.takeIf { it > BigDecimal.ZERO && it <= BigDecimal("3") }
     val deficit = decimal(draft.deficitText)?.takeIf { it >= BigDecimal.ZERO && it < BigDecimal("100") }
     val surplus = decimal(draft.surplusText)?.takeIf { it >= BigDecimal.ZERO }
-    var advanced by rememberSaveable { mutableStateOf(false) }
+    val cardioInvalid = cardioText.isNotBlank() && decimal(cardioText) == null
 
     val bmiPreview = remember(heightCm, weightKg) {
         if (heightCm != null && weightKg != null) BodyProfile(heightCm, weightKg, LocalDate.now()) else null
@@ -125,240 +130,108 @@ fun QuickSetupBottomSheet(
                     .verticalScroll(rememberScrollState()),
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
-                Text(
-                    text = "设置每日目标",
-                style = MaterialTheme.typography.titleLarge,
-                fontWeight = FontWeight.Bold,
-            )
-            Text(
-                text = "填好身体资料，按基础代谢和活动消耗估算每日目标。",
-                style = MaterialTheme.typography.bodyMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = heightText,
-                    onValueChange = { onDraftChange(draft.copy(heightText = it)) },
-                    label = { Text("身高 (cm)") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f),
-                )
-                OutlinedTextField(
-                    value = weightText,
-                    onValueChange = { onDraftChange(draft.copy(weightText = it)) },
-                    label = { Text("体重 (kg)") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-            if (bmiPreview != null) {
-                Row(
-                    Modifier.fillMaxWidth(),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    Text(
-                        text = "当前 BMI ${bmiPreview.bmi.display()} · ${bmiPreview.bmiRangeLabel}",
-                        style = MaterialTheme.typography.labelLarge,
-                        color = MaterialTheme.colorScheme.primary,
-                    )
-                    TextButton(
-                        onClick = { onOpenReference("好人松松/计算依据/公式与口径对照.md", "bmi") },
-                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                    ) { Text("BMI怎么看？↗", style = MaterialTheme.typography.labelMedium) }
-                }
-            }
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Row(horizontalArrangement = Arrangement.spacedBy(6.dp), modifier = Modifier.weight(1f)) {
+                Text("设置每日目标", style = MaterialTheme.typography.titleLarge)
+                MeasurementFields(heightText, weightText,
+                    { onDraftChange(draft.copy(heightText = it)) }, { onDraftChange(draft.copy(weightText = it)) })
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     Gender.entries.forEach { g ->
-                        FilterChip(
-                            selected = gender == g,
-                            onClick = { onDraftChange(draft.copy(gender = g)) },
-                            label = { Text(g.label) },
-                        )
+                        FilterChip(selected = gender == g, onClick = { onDraftChange(draft.copy(gender = g)) },
+                            label = { Text(g.label) }, modifier = Modifier.align(Alignment.CenterVertically))
+                    }
+                    NumberField(ageText, { onDraftChange(draft.copy(ageText = it)) }, "年龄 (岁)",
+                        Modifier.width(124.dp), integer = true, error = age == null)
+                }
+                bmiPreview?.let { body ->
+                    TextButton(onClick = { onOpenReference("好人松松/计算依据/公式与口径对照.md", "bmi") }) {
+                        Text("BMI ${body.bmi.display()} · ${body.bmiRangeLabel}  ›", style = MaterialTheme.typography.titleMedium)
                     }
                 }
-                OutlinedTextField(
-                    value = ageText,
-                    onValueChange = { onDraftChange(draft.copy(ageText = it)) },
-                    label = { Text("年龄 (岁)") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f),
-                )
-            }
-
-            Text("当前阶段与训练习惯", style = MaterialTheme.typography.labelLarge)
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                Phase.entries.forEach { p ->
-                    FilterChip(
-                        selected = phase == p,
-                        onClick = { onDraftChange(draft.copy(phase = p)) },
-                        label = { Text(p.label) },
-                    )
-                }
-                FilterChip(
-                    selected = hasLifting,
-                    onClick = { onDraftChange(draft.copy(hasLifting = true)) },
-                    label = { Text("每周力训 3–5 次") },
-                )
-                FilterChip(
-                    selected = !hasLifting,
-                    onClick = { onDraftChange(draft.copy(hasLifting = false)) },
-                    label = { Text("平时不练") },
-                )
-            }
-
-            if (hasLifting) {
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    TrainingLevel.entries.forEach { lv ->
-                        FilterChip(
-                            selected = trainingLevel == lv,
-                            onClick = { onDraftChange(draft.copy(trainingLevel = lv)) },
-                            label = { Text("${lv.label} (+${SongSongFormulaEngine.liftingBurnKcal(gender, lv).display(0)}kcal)") },
-                        )
+                HorizontalDivider()
+                Text("目标与训练", style = MaterialTheme.typography.titleMedium)
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    Phase.entries.forEach { p ->
+                        FilterChip(selected = phase == p, onClick = { onDraftChange(draft.copy(phase = p)) },
+                            label = { Text(p.label) }, modifier = Modifier.align(Alignment.CenterVertically))
                     }
+                    val cutting = phase == Phase.CUTTING
+                    NumberField(if (cutting) draft.deficitText else draft.surplusText,
+                        { onDraftChange(if (cutting) draft.copy(deficitText = it) else draft.copy(surplusText = it)) },
+                        if (cutting) "缺口 (%)" else "盈余 (%)", Modifier.width(124.dp),
+                        error = if (cutting) deficit == null else surplus == null)
                 }
-            }
-
-            OutlinedTextField(
-                value = if (phase == Phase.CUTTING) draft.deficitText else draft.surplusText,
-                onValueChange = { onDraftChange(if (phase == Phase.CUTTING) draft.copy(deficitText = it) else draft.copy(surplusText = it)) },
-                label = { Text(if (phase == Phase.CUTTING) "每日热量缺口 (%)" else "每日热量盈余 (%)") },
-                supportingText = { Text(if (phase == Phase.CUTTING) "默认 20%，相对于估计维持消耗" else "默认 5%，相对于估计维持消耗") },
-                isError = if (phase == Phase.CUTTING) deficit == null else surplus == null,
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
-
-            EnergyFormulaFields(draft.bmrMethod, draft.leanMassText,
-                { onDraftChange(draft.copy(bmrMethod = it)) }, { onDraftChange(draft.copy(leanMassText = it)) },
-                { onOpenReference("好人松松/计算依据/公式与口径对照.md", "formula-choice") })
-            TextButton(onClick = { advanced = !advanced }) { Text(if (advanced) "收起有氧与估餐设置" else "有氧与估餐设置") }
-            if (advanced) {
-
-            // Cardio input + Direct jump to Sheet 16 Cardio Table + Weight-aware scientific guidance!
-            Surface(
-                color = MaterialTheme.colorScheme.surfaceContainerLow,
-                shape = RoundedCornerShape(14.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(Modifier.padding(12.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                    Row(
-                        Modifier.fillMaxWidth(),
-                        horizontalArrangement = Arrangement.spacedBy(8.dp),
-                        verticalAlignment = Alignment.CenterVertically,
-                    ) {
-                        OutlinedTextField(
-                            value = cardioText,
-                            onValueChange = { onDraftChange(draft.copy(cardioText = it)) },
-                            label = { Text("每周有氧 (kcal/周)") },
-                            singleLine = true,
-                            modifier = Modifier.weight(1f),
-                        )
-                        FilledTonalButton(
-                            onClick = { onOpenReference("好人松松/有氧/16-有氧热量消耗.md", CARDIO_TOOL_ANCHOR) },
-                            shape = CircleShape,
-                        ) {
-                            Text("有氧预估工具")
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    FilterChip(selected = hasLifting, onClick = { onDraftChange(draft.copy(hasLifting = true)) },
+                        label = { Text("每周力训 3–5 次") })
+                    FilterChip(selected = !hasLifting, onClick = { onDraftChange(draft.copy(hasLifting = false)) },
+                        label = { Text("平时不练") })
+                }
+                if (hasLifting) {
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                        TrainingLevel.entries.forEach { level ->
+                            FilterChip(selected = trainingLevel == level,
+                                onClick = { onDraftChange(draft.copy(trainingLevel = level)) }, label = { Text(level.label) })
                         }
                     }
-                    Text(
-                        text = SongSongKnowledgeBase.cardioGuidanceFor(phase, weightKg),
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
                 }
-            }
-
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                OutlinedTextField(
-                    value = factorText,
-                    onValueChange = { onDraftChange(draft.copy(factorText = it)) },
-                    label = { Text("AI 防少算修正系数") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f),
-                )
-                TextButton(
-                    onClick = { onOpenReference("好人松松/计算依据/公式与口径对照.md", "calorie-scope") }
-                ) { Text("为什么乘系数？↗", style = MaterialTheme.typography.labelMedium) }
-            }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                listOf("1.00" to "原值 ×1.00", "1.10" to "微调 ×1.10", "1.20" to "推荐 ×1.20", "1.25" to "套表 ×1.25").forEach { (v, lbl) ->
-                    AssistChip(
-                        onClick = { onDraftChange(draft.copy(factorText = v)) },
-                        label = { Text(lbl) },
-                    )
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    NumberField(cardioText, { onDraftChange(draft.copy(cardioText = it)) }, "每周有氧 (kcal)",
+                        Modifier.width(172.dp), error = cardioInvalid)
+                    TextButton(onClick = { onOpenReference("好人松松/有氧/16-有氧热量消耗.md", CARDIO_TOOL_ANCHOR) },
+                        modifier = Modifier.align(Alignment.CenterVertically)) { Text("估算有氧") }
                 }
-            }
-            Text(
-                text = "想给估餐留余量时可以上调，称重或包装数据可按原值。系数只影响新记的餐。",
-                style = MaterialTheme.typography.labelMedium,
-                color = MaterialTheme.colorScheme.onSurfaceVariant,
-            )
-            }
-            // Live Formula Preview Box
-            Surface(
-                color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                shape = RoundedCornerShape(16.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    when (val out = formulaOutcome) {
-                        is FormulaOutcome.Success -> {
-                            Text(
-                                text = "每日目标预览",
-                                style = MaterialTheme.typography.labelLarge,
-                                fontWeight = FontWeight.Bold,
-                                color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            )
-                            if (hasLifting) {
-                                val t = out.trainingTarget
-                                val r = out.restTarget
-                                Text(
-                                    text = "力训日 ${t.kcal.display(0)} kcal · 休息日 ${r.kcal.display(0)} kcal",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                )
-                            } else {
-                                val d = out.noLiftTarget
-                                Text(
-                                    text = "每日 ${d.kcal.display(0)} kcal",
-                                    style = MaterialTheme.typography.bodyMedium,
-                                )
+                EnergyFormulaFields(draft.bmrMethod, draft.leanMassText,
+                    { onDraftChange(draft.copy(bmrMethod = it)) }, { onDraftChange(draft.copy(leanMassText = it)) },
+                    { onOpenReference("好人松松/计算依据/公式与口径对照.md", "formula-choice") })
+                HorizontalDivider()
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                    NumberField(factorText, { onDraftChange(draft.copy(factorText = it)) }, "估餐系数",
+                        Modifier.width(172.dp), error = factor == null)
+                    TextButton(onClick = { onOpenReference("好人松松/计算依据/公式与口径对照.md", "calorie-scope") },
+                        modifier = Modifier.align(Alignment.CenterVertically)) { Text("系数怎么算？") }
+                }
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    listOf("1.00", "1.10", "1.20", "1.25").forEach { v ->
+                        FilterChip(selected = factor?.compareTo(BigDecimal(v)) == 0,
+                            onClick = { onDraftChange(draft.copy(factorText = v)) }, label = { Text("×$v") })
+                    }
+                }
+                if (factor == null) Text("系数应大于 0，最高为 3。", color = MaterialTheme.colorScheme.error)
+                else Text("按包装或称重记餐，可以选原值 ×1.00。", style = MaterialTheme.typography.bodyLarge)
+                Surface(
+                    color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
+                    shape = RoundedCornerShape(16.dp),
+                    modifier = Modifier.fillMaxWidth(),
+                ) {
+                    Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        when (val out = formulaOutcome) {
+                            is FormulaOutcome.Success -> {
+                                if (hasLifting) TargetPreview(out.restTarget, out.trainingTarget)
+                                else TargetPreview(out.noLiftTarget)
+                                Text("基础代谢 ${out.bmr.display(0)} kcal", style = MaterialTheme.typography.bodyLarge)
+                                LowEnergyTargetNote(if (hasLifting) minOf(out.trainingTarget.kcal, out.restTarget.kcal) else out.noLiftTarget.kcal) {
+                                    onOpenReference("好人松松/计算依据/公式与口径对照.md", "low-energy")
+                                }
+                                Text("日均有氧 ${out.dailyCardio.display(0)} kcal" + if (hasLifting) " · 力训日额外 ${out.liftingBurn.display(0)} kcal" else "",
+                                    style = MaterialTheme.typography.bodyMedium)
+                                FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                    TextButton(
+                                        onClick = { onOpenReference("好人松松/计算依据/公式与口径对照.md", "bmr-tdee") },
+                                        contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
+                                    ) { Text("查看计算过程", style = MaterialTheme.typography.titleSmall) }
+                                }
                             }
-                            Text("基础代谢 ${out.bmr.display(0)} kcal，目标已包含设置的缺口或盈余。",
-                                style = MaterialTheme.typography.bodyMedium)
-                            LowEnergyTargetNote(if (hasLifting) minOf(out.trainingTarget.kcal, out.restTarget.kcal) else out.noLiftTarget.kcal) {
-                                onOpenReference("好人松松/计算依据/公式与口径对照.md", "reading-notes")
+                            is FormulaOutcome.QuotaConflict -> {
+                                Text(out.message, color = LocalCpfColors.current.gentleError)
                             }
-                            Text("每周有氧预估均摊到每天，周末可复盘并调整下周。本周已保存目标保持原样。",
-                                style = MaterialTheme.typography.bodyMedium)
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                                TextButton(
-                                    onClick = { onOpenReference("好人松松/计算依据/公式与口径对照.md", "bmr-tdee") },
-                                    contentPadding = PaddingValues(horizontal = 6.dp, vertical = 0.dp),
-                                ) { Text("📐 看 BMR/配额公式 ↗", style = MaterialTheme.typography.labelMedium) }
+                            null -> {
+                                Text("请检查身体资料和目标比例。")
                             }
                         }
-                        is FormulaOutcome.QuotaConflict -> {
-                            Text(out.message, color = LocalCpfColors.current.gentleError)
-                        }
-                        null -> {
-                            Text("请填好合理的身高、体重与年龄以实时预览推荐配额。")
-                        }
                     }
                 }
             }
-            }
 
-            val canSave = formulaOutcome is FormulaOutcome.Success && heightCm != null && weightKg != null && age != null && factor != null
+            val canSave = !cardioInvalid && formulaOutcome is FormulaOutcome.Success && heightCm != null && weightKg != null && age != null && factor != null
             Button(
                 enabled = canSave,
                 onClick = {
@@ -389,7 +262,7 @@ fun QuickSetupBottomSheet(
                     )
                     onSavePlan(plan)
                 },
-                shape = CircleShape,
+                shape = RoundedCornerShape(14.dp),
                 colors = ButtonDefaults.buttonColors(
                     containerColor = LocalCpfColors.current.quickSetupRed,
                     contentColor = LocalCpfColors.current.onQuickSetupRed,
@@ -398,7 +271,7 @@ fun QuickSetupBottomSheet(
                     .fillMaxWidth()
                     .heightIn(min = 50.dp),
             ) {
-                Text("一键保存并启用这套方案", fontWeight = FontWeight.Bold)
+                Text("保存并启用目标", fontWeight = FontWeight.Bold)
             }
         }
     }
@@ -411,13 +284,14 @@ fun MealInputBottomSheet(
     initialText: String,
     editingMeal: Meal?,
     clipboardReader: () -> String,
+    aiPrompt: String,
     onCopyPrompt: () -> Unit,
     onDismiss: () -> Unit,
     onSave: (Meal) -> Unit,
 ) {
     val isHistory = day.date != LocalDate.now()
     var text by rememberSaveable { mutableStateOf(initialText) }
-    var selectedTime by remember {
+    var selectedTime by rememberSaveable {
         mutableStateOf(
             editingMeal?.time
                 ?: if (isHistory) LocalTime.of(12, 0) else LocalTime.now().withSecond(0).withNano(0)
@@ -431,7 +305,11 @@ fun MealInputBottomSheet(
         mutableStateOf((editingMeal?.factor ?: day.factor).display(2))
     }
 
-    val diagnosis = remember(text) { diagnoseMealInput(text) }
+    val diagnosis = remember(text, aiPrompt) {
+        if (isMealPrompt(text, aiPrompt)) {
+            ParseMealResult.NeedsCorrection(text, CorrectionReason.EMPTY_OR_UNRELATED, "请粘贴 AI 回复里的估算框。")
+        } else diagnoseMealInput(text)
+    }
     val effectiveFactor = if (exactMode) BigDecimal.ONE else decimal(customFactorText)?.takeIf { it.signum() > 0 }
     val dateLabel = remember(day.date) { day.date.format(DateTimeFormatter.ofPattern("M月d日")) }
 
@@ -449,142 +327,62 @@ fun MealInputBottomSheet(
                 .padding(bottom = 28.dp),
             verticalArrangement = Arrangement.spacedBy(10.dp),
         ) {
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Text(
-                    text = when {
-                        editingMeal != null -> "编辑这顿饭"
-                        isHistory -> "补记 $dateLabel 的一餐"
-                        else -> "记一顿饭"
-                    },
-                    style = MaterialTheme.typography.titleLarge,
-                    fontWeight = FontWeight.Bold,
-                )
-                FilledTonalButton(
-                    onClick = { showClockPicker = true },
-                    shape = CircleShape,
-                    contentPadding = PaddingValues(horizontal = 14.dp, vertical = 6.dp),
-                ) {
-                    Text(
-                        text = if (isHistory && editingMeal == null) "🕒 选时间 $selectedTime ▾" else "🕒 $selectedTime ▾",
-                        fontWeight = FontWeight.Bold,
-                    )
-                }
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text(when {
+                    editingMeal != null -> "编辑这顿饭"
+                    isHistory -> "补记 $dateLabel"
+                    else -> "记一顿饭"
+                }, style = MaterialTheme.typography.titleLarge, modifier = Modifier.align(Alignment.CenterVertically))
+                if (editingMeal == null) MealTimeButton(selectedTime) { showClockPicker = true }
             }
             OutlinedTextField(
-                value = text,
-                onValueChange = { text = it },
-                placeholder = { Text("例：60/30/10 #牛肉饭 | 膳食纤维评分:1 盐评分:4 氨基酸评分:3") },
+                value = text, onValueChange = { text = it },
+                label = { Text("碳水 / 蛋白质 / 脂肪（克）") },
+                placeholder = { Text("60/30/10 #牛肉饭") },
+                shape = RoundedCornerShape(14.dp), minLines = 2, maxLines = 6,
                 modifier = Modifier.fillMaxWidth(),
             )
-
-            // Quick symbol bar including micronutrient template insert!
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                AssistChip(
-                    onClick = { text += "/" },
-                    label = { Text(" / ") },
-                )
-                AssistChip(
-                    onClick = { text += if (text.endsWith(" ")) "#" else " #" },
-                    label = { Text(" #菜名 ") },
-                )
-                AssistChip(
-                    onClick = {
-                        if (!text.contains("|")) {
-                            text += " | 膳食纤维评分: 盐评分: 氨基酸评分:"
-                        }
-                    },
-                    label = { Text("＋ 三项评分") },
-                )
-                AssistChip(
-                    onClick = {
-                        val clip = clipboardReader()
-                        if (clip.isNotBlank()) text = clip
-                    },
-                    label = { Text("📋 粘贴剪贴板") },
-                )
-                FilterChip(
-                    selected = exactMode,
-                    onClick = { exactMode = !exactMode },
-                    label = { Text("已是准数，不乘系数 ×1.00") },
-                )
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                TextButton(onClick = { text += "/" }) { Text("／", style = MaterialTheme.typography.titleMedium) }
+                TextButton(onClick = { text += if (text.endsWith(" ")) "#" else " #" }) { Text("# 菜名") }
+                TextButton(enabled = '|' !in text && '｜' !in text, onClick = {
+                    text += " | 膳食纤维评分:未知 盐评分:未知 氨基酸评分:未知"
+                }) { Text("＋评分") }
+                TextButton(onClick = {
+                    val clip = clipboardReader()
+                    if (clip.isNotBlank()) text = mealInputText(clip, aiPrompt)
+                }) { Text("粘贴") }
             }
-            if (!exactMode) {
-                Row(
-                    verticalAlignment = Alignment.CenterVertically,
-                    horizontalArrangement = Arrangement.spacedBy(8.dp),
-                ) {
-                    OutlinedTextField(
-                        value = customFactorText,
-                        onValueChange = { customFactorText = it },
-                        label = { Text("本餐估算修正系数") },
-                        singleLine = true,
-                        modifier = Modifier.width(160.dp),
-                    )
-                    Text(
-                        text = "默认跟随当前阶段 ×${day.factor.display(2)}",
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                NumberField(if (exactMode) "1.00" else customFactorText, { customFactorText = it }, "本餐系数",
+                    modifier = Modifier.width(144.dp), error = effectiveFactor == null,
+                    enabled = !exactMode)
+                Row(Modifier.align(Alignment.CenterVertically), verticalAlignment = Alignment.CenterVertically,
+                    horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+                    Text("按原值", style = MaterialTheme.typography.bodyLarge)
+                    Switch(checked = exactMode, onCheckedChange = { exactMode = it })
                 }
             }
-
-            // Live conversion preview or gentle correction tip!
-            Surface(
-                color = if (diagnosis is ParseMealResult.Success) {
-                    MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f)
-                } else {
-                    MaterialTheme.colorScheme.surfaceContainerLow
-                },
-                shape = RoundedCornerShape(12.dp),
-                modifier = Modifier.fillMaxWidth(),
-            ) {
-                Row(
-                    Modifier
-                        .fillMaxWidth()
-                        .padding(12.dp),
-                    horizontalArrangement = Arrangement.SpaceBetween,
-                    verticalAlignment = Alignment.CenterVertically,
-                ) {
-                    when (diagnosis) {
-                        is ParseMealResult.Success -> {
-                            val f = effectiveFactor ?: BigDecimal.ONE
-                            val previewText = if (exactMode || f.compareTo(BigDecimal.ONE) == 0) {
-                                "按原值 ×1.00 计入 ${diagnosis.raw.kcal.display(0)} kcal · 供能比 ${diagnosis.raw.ratio}"
-                            } else {
-                                "原始 ${diagnosis.raw.kcal.display(0)} kcal  →  按 ×${f.display(2)} 计入 ${(diagnosis.raw.kcal * f).display(0)} kcal · 供能比 ${diagnosis.raw.ratio}"
+            when {
+                text.isBlank() -> TextButton(onClick = onCopyPrompt) { Text("复制 AI 估餐提示词") }
+                diagnosis is ParseMealResult.NeedsCorrection -> Text(diagnosis.message,
+                    style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.tertiary)
+                effectiveFactor == null -> Text("系数要大于 0", color = MaterialTheme.colorScheme.error)
+                diagnosis is ParseMealResult.Success -> {
+                    val adjusted = diagnosis.raw.scale(effectiveFactor)
+                    Surface(color = MaterialTheme.colorScheme.primaryContainer, shape = RoundedCornerShape(14.dp)) {
+                        Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                Text("计入 ${adjusted.kcal.display(0)} kcal", style = MaterialTheme.typography.titleMedium)
+                                Text("供能比 ${adjusted.ratio}", style = MaterialTheme.typography.bodyLarge)
                             }
-                            Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text(
-                                    text = previewText,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    fontWeight = FontWeight.SemiBold,
-                                )
-                                if (diagnosis.extras.scores.isNotEmpty()) {
-                                    ScoreRow(diagnosis.extras.scores)
-                                }
-                                diagnosis.extras.vitaminHints?.let { VitaminHintRow(it) }
-                            }
-                        }
-                        is ParseMealResult.NeedsCorrection -> {
-                            Column(Modifier.weight(1f), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                Text(
-                                    text = diagnosis.message,
-                                    style = MaterialTheme.typography.bodyMedium,
-                                    color = if (text.isBlank()) MaterialTheme.colorScheme.onSurfaceVariant else LocalCpfColors.current.gentleError,
-                                )
-                                if (diagnosis.reason == CorrectionReason.EMPTY_OR_UNRELATED) {
-                                    TextButton(onClick = onCopyPrompt) {
-                                        Text("📋 复制 AI 估餐提示词")
-                                    }
+                            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                                NUTRIENT_LABELS.forEachIndexed { i, name ->
+                                    Text("$name ${adjusted.grams[i].display()} g", style = MaterialTheme.typography.bodyLarge)
                                 }
                             }
+                            if (diagnosis.extras.scores.isNotEmpty()) ScoreRow(diagnosis.extras.scores)
+                            diagnosis.extras.vitaminHints?.takeIf { it.isNotEmpty() }?.let { VitaminHintRow(it) }
                         }
                     }
                 }
@@ -616,12 +414,12 @@ fun MealInputBottomSheet(
                     }
                     onSave(meal)
                 },
-                shape = CircleShape,
+                shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 48.dp),
             ) {
-                Text("记下来", fontWeight = FontWeight.Bold)
+                Text(if (editingMeal == null) "记下来" else "保存修改", fontWeight = FontWeight.Bold)
             }
         }
     }
@@ -652,7 +450,8 @@ fun MealClockTimePickerDialog(
         initialMinute = initialTime.minute,
         is24Hour = true,
     )
-    var useKeyboardInput by rememberSaveable { mutableStateOf(false) }
+    val config = androidx.compose.ui.platform.LocalConfiguration.current
+    var useKeyboardInput by rememberSaveable { mutableStateOf(config.screenHeightDp < 620 || config.fontScale > 1.4f) }
 
     AlertDialog(
         onDismissRequest = onDismiss,
@@ -671,7 +470,7 @@ fun MealClockTimePickerDialog(
                     overflow = TextOverflow.Ellipsis,
                 )
                 TextButton(onClick = { useKeyboardInput = !useKeyboardInput }) {
-                    Text(if (useKeyboardInput) "🕐 时钟表盘" else "⌨️ 键盘输入")
+                    Text(if (useKeyboardInput) "用表盘" else "用键盘")
                 }
             }
         },
@@ -687,7 +486,7 @@ fun MealClockTimePickerDialog(
         confirmButton = {
             Button(
                 onClick = { onConfirm(LocalTime.of(pickerState.hour, pickerState.minute)) }
-            ) { Text("确定时间") }
+            ) { Text("确定") }
         },
         dismissButton = {
             TextButton(onClick = onDismiss) { Text("取消") }
@@ -800,20 +599,14 @@ fun EditDayTargetSheet(
                 fontWeight = FontWeight.Bold,
             )
 
-            OutlinedTextField(
-                value = kcalText,
-                onValueChange = { kcalText = it },
-                label = { Text("当日目标热量 (kcal)") },
-                singleLine = true,
-                modifier = Modifier.fillMaxWidth(),
-            )
+            NumberField(kcalText, { kcalText = it }, "当日目标 (kcal)", Modifier.fillMaxWidth(), error = kcal == null)
 
             if (activePlan != null) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
                     FilterChip(
                         selected = useFormulaSplit,
                         onClick = { useFormulaSplit = true },
-                        label = { Text("按松松方案固定脂肪分配") },
+                        label = { Text("固定脂肪") },
                     )
                     FilterChip(
                         selected = !useFormulaSplit,
@@ -827,6 +620,10 @@ fun EditDayTargetSheet(
                     onClick = {
                         kcalText = recTarget.kcal.display(0)
                         useFormulaSplit = recTarget.mode == TargetMode.FORMULA_RECOMMENDED
+                        val shares = recTarget.manualShares?.grams ?: recTarget.quotas.energy
+                        ratioC = shares[0].stripTrailingZeros().toPlainString()
+                        ratioP = shares[1].stripTrailingZeros().toPlainString()
+                        ratioF = shares[2].stripTrailingZeros().toPlainString()
                     }
                 ) {
                     Text("↺ 恢复计划推荐值（${recTarget.kcal.display(0)} kcal）")
@@ -834,11 +631,7 @@ fun EditDayTargetSheet(
             }
 
             if (!useFormulaSplit) {
-                Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                    OutlinedTextField(ratioC, { ratioC = it }, label = { Text("碳水比") }, singleLine = true, modifier = Modifier.weight(1f))
-                    OutlinedTextField(ratioP, { ratioP = it }, label = { Text("蛋白比") }, singleLine = true, modifier = Modifier.weight(1f))
-                    OutlinedTextField(ratioF, { ratioF = it }, label = { Text("脂肪比") }, singleLine = true, modifier = Modifier.weight(1f))
-                }
+                RatioFields(ratioC, ratioP, ratioF, { ratioC = it }, { ratioP = it }, { ratioF = it })
             }
 
             computedResult?.fold(
@@ -848,11 +641,10 @@ fun EditDayTargetSheet(
                         shape = RoundedCornerShape(12.dp),
                         modifier = Modifier.fillMaxWidth(),
                     ) {
-                        Text(
-                            text = "换算配额：碳水 ${t.quotas.carbs.display()}g · 蛋白质 ${t.quotas.protein.display()}g · 脂肪 ${t.quotas.fat.display()}g（供能比 ${t.ratioDisplay}）",
-                            style = MaterialTheme.typography.bodyMedium,
-                            modifier = Modifier.padding(12.dp),
-                        )
+                        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                            Text("供能比 ${t.ratioDisplay}", style = MaterialTheme.typography.titleMedium)
+                            MacroAmounts(t.quotas)
+                        }
                     }
                 },
                 onFailure = { err ->
@@ -868,9 +660,9 @@ fun EditDayTargetSheet(
             val scopeNote = if (isToday) {
                 val pLabel = (day.phase ?: activePlan?.phase)?.label ?: "当前"
                 val dtLabel = (day.dayType ?: activePlan?.defaultDayType)?.label ?: "日型"
-                "💡 保存后会更新今天，并作为今后「$pLabel · $dtLabel」的默认目标；以前的记录和其他日型目标保持不变。"
+                "今天及以后的「$pLabel · $dtLabel」使用此目标。"
             } else {
-                "💡 只会修改 $dateLabel 这一天的记录，不会改动你现在的默认目标。"
+                "仅更新 $dateLabel 的目标。"
             }
             Text(
                 text = scopeNote,
@@ -965,14 +757,14 @@ fun FirstPhaseCoefficientSheet(
                 modifier = Modifier.fillMaxWidth(),
             )
             Text(
-                text = "💡 只会影响今后新记的餐，以前已入账的餐次保留原来的系数。",
+                text = "新系数从下一餐开始使用。",
                 style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurfaceVariant,
             )
             Button(
                 enabled = factor != null,
                 onClick = { factor?.let(onConfirm) },
-                shape = CircleShape,
+                shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 48.dp),
@@ -1008,6 +800,7 @@ fun RecordMeasurementSheet(
     ) {
         Column(
             Modifier
+                .verticalScroll(rememberScrollState())
                 .fillMaxWidth()
                 .padding(horizontal = 20.dp)
                 .padding(bottom = 28.dp),
@@ -1021,26 +814,11 @@ fun RecordMeasurementSheet(
             val sub = if (latestMeasurement != null) {
                 "上次记录：${latestMeasurement.date} · ${latestMeasurement.weightKg.display()} kg"
             } else {
-                "每天体重受水分和食糜影响波动很大，一周早起空腹称一次最有参考价值。"
+                "尽量在相近时间称重，方便比较。"
             }
             Text(sub, style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
 
-            Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                OutlinedTextField(
-                    value = weightText,
-                    onValueChange = { weightText = it },
-                    label = { Text("体重 (kg)") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f),
-                )
-                OutlinedTextField(
-                    value = heightText,
-                    onValueChange = { heightText = it },
-                    label = { Text("身高 (cm)") },
-                    singleLine = true,
-                    modifier = Modifier.weight(1f),
-                )
-            }
+            MeasurementFields(heightText, weightText, { heightText = it }, { weightText = it })
             if (w != null && h != null) {
                 val p = BodyProfile(h, w, LocalDate.now())
                 Text(
@@ -1052,7 +830,7 @@ fun RecordMeasurementSheet(
             Button(
                 enabled = w != null && h != null,
                 onClick = { onSave(h!!, w!!) },
-                shape = CircleShape,
+                shape = RoundedCornerShape(14.dp),
                 modifier = Modifier
                     .fillMaxWidth()
                     .heightIn(min = 48.dp),
@@ -1074,7 +852,7 @@ fun ImportConflictDialog(
         title = { Text("发现 ${conflict.date} 有两个不同版本（剩 $totalRemaining 项）") },
         text = {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("比如你在手机和电脑上都改过同一天的笔记。挑一份作为主记录吧，没选中的那份也会帮你存成备份文件，一个字都不会丢。")
+                Text("选择要使用的记录，另一份会另存为备份。")
                 Surface(
                     color = MaterialTheme.colorScheme.surfaceContainerLow,
                     shape = RoundedCornerShape(12.dp),

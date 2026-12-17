@@ -4,11 +4,11 @@ import androidx.compose.foundation.BorderStroke
 import androidx.compose.foundation.horizontalScroll
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.lazy.itemsIndexed
+import androidx.compose.foundation.lazy.LazyColumn
 import androidx.compose.foundation.lazy.rememberLazyListState
 import androidx.compose.foundation.rememberScrollState
 import androidx.compose.foundation.text.KeyboardOptions
 import androidx.compose.foundation.verticalScroll
-import androidx.compose.foundation.shape.CircleShape
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
@@ -25,6 +25,7 @@ import com.cpflogger.app.domain.Target
 import com.cpflogger.app.ui.components.*
 import java.math.BigDecimal
 import java.math.RoundingMode.HALF_UP
+import kotlinx.coroutines.launch
 
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
@@ -48,11 +49,11 @@ fun ReferenceScreen(
     var showCatalogPicker by rememberSaveable { mutableStateOf(false) }
     var shortcutsExpanded by rememberSaveable { mutableStateOf(false) }
     var filterCatalogByMyPlan by rememberSaveable { mutableStateOf(true) }
-    var trainingRestFilter by rememberSaveable { mutableIntStateOf(0) } // 0: 全部, 1: 力训日, 2: 休息日
+    var trainingRestFilter by rememberSaveable(doc?.meta?.path, anchor) { mutableIntStateOf(0) }
     var cardViewMode by rememberSaveable { mutableStateOf(true) } // Default rich visual cards for Sheets 1-15
     var cardioCalcDialog by remember { mutableStateOf<Pair<String, BigDecimal>?>(null) }
-    val isSourcePlan = doc?.meta?.sheetNumber in 1..15 || doc?.meta?.sheetNumber in 17..18
-    var sourceExpanded by rememberSaveable(doc?.meta?.path) { mutableStateOf(false) }
+    val isSourcePlan = doc?.meta?.sheetNumber in 1..15 && cardViewMode
+    var sourceExpanded by rememberSaveable(doc?.meta?.path, anchor) { mutableStateOf(anchor != null) }
 
     val targetForQuota = currentDayTarget ?: activePlan?.let { it.targetFor(it.defaultDayType) }
 
@@ -88,13 +89,36 @@ fun ReferenceScreen(
 
     val blocks = remember(processedMarkdown) { parseMarkdownBlocks(processedMarkdown) }
     val listState = rememberLazyListState()
+    val scope = rememberCoroutineScope()
+    val chapters = remember(blocks) {
+        blocks.mapIndexedNotNull { index, block ->
+            if (block is MdBlock.Heading && block.level in 2..3) index to block.text else null
+        }
+    }
+    var showChapters by rememberSaveable(doc?.meta?.path) { mutableStateOf(false) }
+    val headerItems = (if (isSourcePlan) 1 else 0) +
+        (if (isSourcePlan && mealSlotCards.isNotEmpty()) 1 else 0) +
+        (if (closestWeightColHeader != null) 1 else 0)
+    if (showChapters) AlertDialog(
+        onDismissRequest = { showChapters = false },
+        title = { Text("本篇章节") },
+        text = {
+            LazyColumn(Modifier.heightIn(max = 420.dp)) {
+                itemsIndexed(chapters) { _, chapter ->
+                    TextButton(onClick = {
+                        showChapters = false
+                        scope.launch { listState.scrollToItem(chapter.first + headerItems) }
+                    }, modifier = Modifier.fillMaxWidth()) {
+                        Text(chapter.second, modifier = Modifier.fillMaxWidth(), style = MaterialTheme.typography.bodyLarge)
+                    }
+                }
+            }
+        },
+        confirmButton = { TextButton(onClick = { showChapters = false }) { Text("关闭") } },
+    )
 
     var jumpRequest by remember { mutableIntStateOf(0) }
-    LaunchedEffect(jumpRequest, doc?.meta?.path, anchor, blocks.size, cardViewMode, mealSlotCards.size, closestWeightColHeader, sourceExpanded) {
-        if (isSourcePlan && anchor != null && !sourceExpanded) {
-            sourceExpanded = true
-            return@LaunchedEffect
-        }
+    LaunchedEffect(jumpRequest, doc?.meta?.path, anchor, blocks.size, cardViewMode, mealSlotCards.size, closestWeightColHeader) {
         if (anchor == CARDIO_TOOL_ANCHOR) {
             listState.scrollToItem(0)
         } else if (anchor != null && blocks.isNotEmpty()) {
@@ -114,11 +138,7 @@ fun ReferenceScreen(
                     (b is MdBlock.Heading && b.text.lowercase().contains(anchor.lowercase()))
             }
             if (targetIdx >= 0) {
-                val headerItems =
-                    (if (isSourcePlan) 1 else 0) +
-                    (if (doc?.meta?.sheetNumber in 1..15 && cardViewMode && mealSlotCards.isNotEmpty()) 1 else 0) +
-                    (if (doc?.meta?.sheetNumber == 16 && closestWeightColHeader != null) 1 else 0)
-                listState.animateScrollToItem(targetIdx + headerItems)
+                listState.scrollToItem(targetIdx + headerItems)
             }
         } else if (doc != null) {
             listState.scrollToItem(0)
@@ -128,6 +148,8 @@ fun ReferenceScreen(
     fun openSheet(path: String, section: String?) {
         if (doc?.meta?.path == path && anchor == section) jumpRequest++
         showCatalogPicker = false
+        shortcutsExpanded = false
+        if (section != null) sourceExpanded = true
         if (searchQuery.isNotEmpty()) onSearchQueryChange("")
         onOpenSheet(path, section)
     }
@@ -163,14 +185,21 @@ fun ReferenceScreen(
                                 TextButton(onClick = { onSearchQueryChange("") }) { Text("清空") }
                             }
                         },
-                        shape = CircleShape,
+                        shape = RoundedCornerShape(14.dp),
                         modifier = Modifier.fillMaxWidth(),
                     )
-                FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     TextButton(
-                        onClick = { showCatalogPicker = !showCatalogPicker },
+                        onClick = {
+                            showCatalogPicker = !showCatalogPicker
+                            shortcutsExpanded = false
+                            if (searchQuery.isNotEmpty()) onSearchQueryChange("")
+                        },
                     ) {
-                        Text(if (showCatalogPicker) "收起目录" else "目录与筛选")
+                            Text(if (showCatalogPicker) "收起目录" else "目录")
+                    }
+                    if (chapters.isNotEmpty() && (!isSourcePlan || sourceExpanded) && !showCatalogPicker && searchQuery.isBlank()) {
+                        TextButton(onClick = { showChapters = true }) { Text("章节") }
                     }
                     ReferenceEmbeddedMiniApps(
                         openCardio = anchor == CARDIO_TOOL_ANCHOR,
@@ -180,7 +209,7 @@ fun ReferenceScreen(
                         onApplyWeeklyCardio = onApplyWeeklyCardio,
                         onOpenVideo = { url -> runCatching { uriHandler.openUri(url) } },
                     )
-                    TextButton(onClick = { shortcutsExpanded = !shortcutsExpanded }) { Text(if (shortcutsExpanded) "收起常用" else "常用入口") }
+                    TextButton(onClick = { shortcutsExpanded = !shortcutsExpanded }) { Text(if (shortcutsExpanded) "收起" else "常用") }
                 }
 
                 // Category quick pills (including Video Timestamps & Personalized Filter!)
@@ -228,7 +257,7 @@ fun ReferenceScreen(
                     )
                     AssistChip(
                         onClick = { openSheet("好人松松/计算依据/公式与口径对照.md", null) },
-                        label = { Text("📐 LaTeX公式") },
+                        label = { Text("📐 计算公式") },
                     )
                 }
 
@@ -254,7 +283,7 @@ fun ReferenceScreen(
             ScrollToTopList(spacing = 10.dp) {
                 item {
                     Text(
-                        text = "模糊检索命中 ${searchHits.size} 条（支持跳字匹配与同义词如 BMR/基础代谢、油/脂肪）：",
+                        text = "找到 ${searchHits.size} 条结果",
                         style = MaterialTheme.typography.labelLarge,
                         color = MaterialTheme.colorScheme.onSurfaceVariant,
                     )
@@ -318,7 +347,7 @@ fun ReferenceScreen(
                             ) {
                                 Column(Modifier.weight(1f)) {
                                     Text(
-                                        text = "按我的设置智能筛选表格",
+                                        text = "只看适合我的方案",
                                         style = MaterialTheme.typography.labelLarge,
                                         fontWeight = FontWeight.Bold,
                                     )
@@ -381,20 +410,9 @@ fun ReferenceScreen(
                     item(key = "source_overview") {
                         Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                             Text(doc.meta.title, style = MaterialTheme.typography.titleLarge)
-                            Text(if (doc.meta.sheetNumber in 1..15)
-                                "先看全天目标，再按作息分餐。记下实际吃的整顿饭，蔬菜和水果也照常计入。"
-                                else "先把记录补齐，在相近条件下称重，结合几周趋势调整。运动先选能坚持的安排。",
-                                style = MaterialTheme.typography.bodyMedium)
-                            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
-                                TextButton(onClick = { sourceExpanded = !sourceExpanded }) {
-                                    Text(if (sourceExpanded) "收起原表全文" else "原表全文与出处")
-                                }
-                                TextButton(onClick = { openSheet("好人松松/计算依据/公式与口径对照.md", "reading-notes") }) {
-                                    Text("ⓘ 使用说明")
-                                }
+                            TextButton(onClick = { sourceExpanded = !sourceExpanded }) {
+                                Text(if (sourceExpanded) "收起原表" else "同时查看原表")
                             }
-                            if (sourceExpanded) Text("以下保留原表经验与表述，当前记账口径见使用说明。",
-                                style = MaterialTheme.typography.bodySmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
                         }
                     }
                 }
@@ -419,7 +437,7 @@ fun ReferenceScreen(
                             modifier = Modifier.fillMaxWidth(),
                         ) {
                             Text(
-                                text = "💡 已将最接近你当前体重的「★ $closestWeightColHeader」列自动吸附到最前面！轻点任意运动行，可当场换算平摊到每天的有氧热量并填入计划。",
+                                text = "已选最接近的 $closestWeightColHeader。点运动项目，估算每天的消耗。",
                                 style = MaterialTheme.typography.bodyMedium,
                                 modifier = Modifier.padding(12.dp),
                             )
@@ -450,8 +468,8 @@ fun ReferenceScreen(
                     Spacer(Modifier.height(8.dp))
                     MarkdownSplitNoteSection(
                         note = doc.userNote,
-                        titleBadge = "本篇个人饮食批注 · 随备份导出",
-                        placeholder = "点此在本篇松松指南下方写下你的常点外卖、餐次微调或个人心得…",
+                        titleBadge = "我的批注",
+                        placeholder = "记下常点的外卖或分餐心得…",
                         onSaveNote = onSaveReferenceNote,
                     )
                 }

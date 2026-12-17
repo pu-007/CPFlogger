@@ -44,3 +44,12 @@ fun recordingStreak(summaries: List<DaySummary>, date: LocalDate): Int {
     }
     return count
 }
+
+data class RecordingWeek(val dates: List<LocalDate>, val recorded: Set<LocalDate>, val streak: Int)
+
+fun recordingWeek(summaries: List<DaySummary>, selected: LocalDate, today: LocalDate): RecordingWeek {
+    val monday = weekEndingOn(selected).minusDays(6)
+    val dates = (0L..6L).map(monday::plusDays)
+    val recorded = summaries.filter { it.mealCount > 0 && it.date in dates && it.date <= today }.map { it.date }.toSet()
+    return RecordingWeek(dates, recorded, if (selected > today) 0 else recordingStreak(summaries, selected))
+}

@@ -18,9 +18,8 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.foundation.gestures.detectTapGestures
 import androidx.compose.ui.input.pointer.pointerInput
 import androidx.compose.ui.text.font.FontWeight
-import androidx.compose.ui.text.style.TextOverflow
 import androidx.compose.ui.unit.dp
-import androidx.compose.ui.unit.sp
+import androidx.compose.ui.platform.LocalDensity
 import com.cpflogger.app.SparklinePoint
 import com.cpflogger.app.domain.*
 import com.cpflogger.app.ui.theme.LocalCpfColors
@@ -34,57 +33,29 @@ fun DayQuickActions(
     hasSetup: Boolean,
     body: BodyProfile?,
     onPrimaryClick: () -> Unit,
-    onBodyPillClick: () -> Unit,
+    onBodyClick: () -> Unit,
 ) {
-    val ext = LocalCpfColors.current
-    FlowRow(
-        modifier = Modifier.fillMaxWidth(),
-        horizontalArrangement = Arrangement.spacedBy(8.dp),
-        verticalArrangement = Arrangement.spacedBy(8.dp),
-    ) {
-        Surface(
-            onClick = onPrimaryClick,
-            color = if (hasSetup) MaterialTheme.colorScheme.primary else ext.quickSetupRed,
-            contentColor = if (hasSetup) MaterialTheme.colorScheme.onPrimary else ext.onQuickSetupRed,
-            shape = CircleShape,
-            modifier = Modifier.defaultMinSize(minHeight = 48.dp),
-        ) {
-            Row(
-                Modifier.padding(horizontal = 14.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(6.dp),
-            ) {
-                Text(
-                    text = if (!hasSetup) "设置每日目标" else "用餐记录 ↓",
-                    style = MaterialTheme.typography.labelLarge,
-                    fontWeight = FontWeight.Bold,
-                )
-            }
+    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+        if (hasSetup) {
+            TextButton(onClick = onPrimaryClick) { Text("用餐记录 ↓") }
+        } else {
+            Button(onClick = onPrimaryClick, shape = RoundedCornerShape(12.dp)) { Text("设置每日目标") }
         }
+        TextButton(onClick = onBodyClick) {
+            body?.let {
+                Text("${it.weightKg.display()} kg  ·  BMI ${it.bmi.display()}", style = MaterialTheme.typography.titleSmall, color = MaterialTheme.colorScheme.onSurface)
+                Spacer(Modifier.width(10.dp))
+            }
+            Text("记录体重")
+        }
+    }
+}
 
-        // Real-time Height / Weight / BMI pill always visible at top!
-        Surface(
-            onClick = onBodyPillClick,
-            color = Color.Transparent,
-            shape = CircleShape,
-            modifier = Modifier.defaultMinSize(minHeight = 48.dp),
-        ) {
-            Row(
-                Modifier.padding(horizontal = 12.dp, vertical = 8.dp),
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                val text = if (body != null) {
-                    "${body.weightKg.display()} kg · 记录体重"
-                } else {
-                    "记录体重"
-                }
-                Text(
-                    text = text,
-                    style = MaterialTheme.typography.labelLarge,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-            }
-        }
+@Composable
+private fun EnergyValue(label: String, value: BigDecimal, color: Color, modifier: Modifier = Modifier) {
+    Column(modifier, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+        Text("$label · kcal", style = MaterialTheme.typography.titleSmall, color = color, modifier = Modifier.padding(end = 6.dp))
+        Text(value.display(0), color = color, style = MaterialTheme.typography.displaySmall)
     }
 }
 
@@ -92,194 +63,184 @@ fun DayQuickActions(
 @Composable
 fun DaySummaryCard(
     day: Day,
-    body: BodyProfile?,
     hasLifting: Boolean,
     onEditTargetClick: () -> Unit,
     onSwitchDayType: (DayType) -> Unit,
     onFactorClick: () -> Unit,
-    onBodyClick: () -> Unit,
     onCalcBasisClick: () -> Unit,
 ) {
     val ext = LocalCpfColors.current
-    var expanded by rememberSaveable { mutableStateOf(false) }
+    val scheme = MaterialTheme.colorScheme
+    var expanded by rememberSaveable(day.date.toString()) { mutableStateOf(false) }
     val target = day.target
-
-    Surface(
-        color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(20.dp),
-        modifier = Modifier
-            .fillMaxWidth()
-            .animateContentSize(),
-    ) {
-        Column(
-            Modifier.padding(18.dp),
-            verticalArrangement = Arrangement.spacedBy(10.dp),
-        ) {
-            // Row 1: Consumed / Target kcal + Completion Badge
-            Row(
-                Modifier.fillMaxWidth(),
-                horizontalArrangement = Arrangement.SpaceBetween,
-                verticalAlignment = Alignment.CenterVertically,
-            ) {
-                Column(Modifier.weight(1f)) {
-                    Text(
-                        text = if (day.date == LocalDate.now()) "今日已摄入" else "当日已摄入",
-                        style = MaterialTheme.typography.labelMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                    FlowRow(
-                        verticalArrangement = Arrangement.Bottom,
-                        horizontalArrangement = Arrangement.spacedBy(6.dp),
-                    ) {
-                        Text(
-                            text = day.total.kcal.display(0),
-                            style = MaterialTheme.typography.displaySmall,
-                            color = MaterialTheme.colorScheme.onSurface,
-                        )
-                        Text(
-                            text = "/ ${target?.kcal?.display(0) ?: "—"} kcal",
-                            style = MaterialTheme.typography.titleMedium.copy(fontSize = 18.sp),
-                            color = MaterialTheme.colorScheme.onSurfaceVariant,
-                            modifier = Modifier.padding(bottom = 4.dp),
-                        )
+    Surface(color = scheme.surface, shape = RoundedCornerShape(20.dp),
+        modifier = Modifier.fillMaxWidth().animateContentSize()) {
+        Column(Modifier.padding(start = 18.dp, top = 18.dp, end = 18.dp, bottom = 8.dp),
+            verticalArrangement = Arrangement.spacedBy(12.dp)) {
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val scale = LocalDensity.current.fontScale
+                val showRing = target != null && maxWidth >= 294.dp * scale && scale <= 1.15f
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(16.dp)) {
+                    if (showRing) EnergyRing(day.total.kcal, target.kcal)
+                    FlowRow(Modifier.weight(1f), horizontalArrangement = Arrangement.SpaceBetween,
+                        verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                        EnergyValue(if (day.date == LocalDate.now()) "今日摄入" else "当日摄入",
+                            day.total.kcal, scheme.onSurface)
+                        if (target != null) {
+                            val remaining = target.kcal - day.total.kcal
+                            val over = remaining.signum() < 0
+                            EnergyValue(if (over) "超出目标" else "还剩", remaining.abs(),
+                                if (over) ext.overTarget else scheme.primary)
+                        }
                     }
                 }
             }
-
             if (target != null) {
-                val remaining = target.kcal - day.total.kcal
-                Text(
-                    text = if (remaining.signum() >= 0) "距当日目标还剩 ${remaining.display(0)} kcal"
-                        else "超过当日目标 ${remaining.abs().display(0)} kcal · 下一餐正常吃就好",
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = if (remaining.signum() >= 0) MaterialTheme.colorScheme.primary else ext.overTarget,
-                )
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
+                    verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    Text("目标 ${target.kcal.display(0)} kcal", style = MaterialTheme.typography.bodyLarge)
+                    day.energyEstimate?.let {
+                        val plan = it.maintenanceFor(day.dayType) - target.kcal
+                        Text("计划${plan.balanceLabel()} ${plan.abs().display(0)} kcal",
+                            color = scheme.tertiary, style = MaterialTheme.typography.titleSmall)
+                    }
+                }
             }
-
+            if (day.meals.isNotEmpty() && day.energyEstimate != null) {
+                val balance = day.energyEstimate.maintenanceFor(day.dayType) - day.total.kcal
+                Surface(color = scheme.primaryContainer, shape = RoundedCornerShape(12.dp)) {
+                    FlowRow(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
+                        horizontalArrangement = Arrangement.SpaceBetween, verticalArrangement = Arrangement.spacedBy(4.dp)) {
+                        Text("按已记 ${day.meals.size} 餐估算", style = MaterialTheme.typography.bodyLarge)
+                        Text("${balance.balanceLabel()} ${balance.abs().display(0)} kcal", style = MaterialTheme.typography.titleMedium)
+                    }
+                }
+            }
             val colors = listOf(ext.carbs, ext.protein, ext.fat)
             NUTRIENT_LABELS.forEachIndexed { index, name ->
                 val eaten = day.total.grams[index]
                 val quota = target?.quota?.get(index)
-                val progress = if (quota != null && quota.signum() > 0) (eaten.toFloat() / quota.toFloat()).coerceIn(0f, 1f) else 0f
-                Column(verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                    Text("$name   ${eaten.display()} / ${quota?.display() ?: "—"} g", style = MaterialTheme.typography.bodyMedium)
-                    LinearProgressIndicator(progress = { progress },
-                        color = if (quota != null && eaten > quota) MaterialTheme.colorScheme.error else colors[index],
-                        trackColor = MaterialTheme.colorScheme.surfaceContainerLow,
-                        drawStopIndicator = {},
-                        modifier = Modifier.fillMaxWidth().height(4.dp).clip(CircleShape))
+                Column(verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                    Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                        Text(name, style = MaterialTheme.typography.titleSmall, color = listOf(ext.carbsDeep, ext.proteinDeep, ext.fatDeep)[index])
+                        val goal = quota?.let { " / ${it.display()}" }.orEmpty()
+                        Text("${eaten.display()}$goal g", style = MaterialTheme.typography.bodyLarge,
+                            color = if (quota != null && eaten > quota) ext.overTarget else scheme.onSurface)
+                    }
+                    if (quota != null) {
+                        val progress = if (quota.signum() > 0) (eaten.toFloat() / quota.toFloat()).coerceIn(0f, 1f) else 0f
+                        LinearProgressIndicator(progress = { progress }, color = colors[index],
+                            trackColor = colors[index].copy(alpha = 0.13f), drawStopIndicator = {}, gapSize = 0.dp,
+                            modifier = Modifier.fillMaxWidth().height(6.dp).clip(CircleShape))
+                    }
                 }
             }
-            FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (target != null || day.meals.isNotEmpty() || day.energyEstimate != null) FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 val currentType = day.dayType ?: if (hasLifting) DayType.REST else DayType.NO_LIFT_DAILY
                 if (hasLifting && currentType != DayType.NO_LIFT_DAILY) {
-                    MicroPill(text = "${currentType.shortLabel} ⇄", highlighted = true, onClick = {
+                    TextButton(onClick = {
                         onSwitchDayType(if (currentType == DayType.TRAINING) DayType.REST else DayType.TRAINING)
-                    })
+                    }) { Text("${currentType.shortLabel} ⇄") }
                 }
                 TextButton(onClick = onEditTargetClick) { Text("调整目标") }
-                TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "收起详情" else "计算详情") }
+                TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "收起详情 ▴" else "营养详情 ▾") }
             }
             if (expanded) {
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(12.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                val targetRatioText = if (target != null) {
-                    "目标供能比 ${target.ratioDisplay}（${target.mode.badge}）"
-                } else {
-                    "目标供能比 —（未设目标）"
+                HorizontalDivider(color = scheme.outlineVariant)
+                if (day.total.kcal.signum() > 0 || target != null) {
+                    MacroComparison(day.total, target)
                 }
-                Text(
-                    text = targetRatioText,
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                Text(
-                    text = "实际供能比 ${day.total.ratio}",
-                    style = MaterialTheme.typography.bodyMedium,
-                    fontWeight = FontWeight.SemiBold,
-                    color = MaterialTheme.colorScheme.onSurface,
-                )
-            }
-
-            if (target != null && day.total.kcal.signum() > 0) {
-                Text("实际与目标相差的百分点", style = MaterialTheme.typography.labelSmall)
-                EnergyShareRow(day.total, target, showShare = false)
-            }
-            if (day.dailyScores.isNotEmpty()) ScoreRow(day.dailyScores, showNumber = false)
-            day.energyEstimate?.let { estimate ->
-                Text("基础代谢 ${estimate.bmr.display(0)} kcal · 估计维持消耗 ${estimate.maintenanceFor(day.dayType).display(0)} kcal",
-                    style = MaterialTheme.typography.bodyMedium)
-                target?.let {
-                    val planned = estimate.maintenanceFor(day.dayType) - it.kcal
-                    Text(if (planned.signum() >= 0) "计划缺口 ${planned.display(0)} kcal · ${percent(planned, estimate.maintenanceFor(day.dayType))}"
-                        else "计划盈余 ${planned.abs().display(0)} kcal · ${percent(planned.abs(), estimate.maintenanceFor(day.dayType))}",
-                        style = MaterialTheme.typography.bodyMedium)
-                }
-                if (day.meals.isNotEmpty()) {
-                    val difference = estimate.maintenanceFor(day.dayType) - day.total.kcal
-                    Text(if (difference.signum() >= 0) "按当前记录估计缺口 ${difference.display(0)} kcal"
-                        else "按当前记录估计盈余 ${difference.abs().display(0)} kcal", style = MaterialTheme.typography.bodyMedium)
-                    Text("未记完时不代表全天缺口。消耗为公式估计，体重还受水分影响，请结合长期记录观察。",
-                        style = MaterialTheme.typography.bodyMedium, color = MaterialTheme.colorScheme.onSurfaceVariant)
-                }
-            } ?: Text("这份记录暂无可用的消耗估计，暂不计算缺口。", style = MaterialTheme.typography.bodyMedium)
-
-            // Row 3: Compact interactive micro-pills (Phase/DayType, Factor, Weight/BMI)
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                MicroPill(
-                    text = "新餐 ×${day.factor.display(2)}",
-                    onClick = onFactorClick,
-                )
-                MicroPill(
-                    text = if (body != null) {
-                        "${body.weightKg.display()} kg · BMI ${body.bmi.display()}"
-                    } else {
-                        "记身高体重"
-                    },
-                    onClick = onBodyClick,
-                )
-            }
-
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(12.dp),
-                    modifier = Modifier.fillMaxWidth(),
-                ) {
-                    TextButton(onClick = onCalcBasisClick) {
-                        Text("📐 查看公式与依据 ↗")
-                    }
+                EnergyDetails(day, showBalance = false)
+                if (day.dailyScores.isNotEmpty()) ScoreRow(day.dailyScores, showNumber = false)
+                HorizontalDivider(color = scheme.outlineVariant)
+                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                    TextButton(onClick = onFactorClick) { Text("新餐 ×${day.factor.display(2)}") }
+                    TextButton(onClick = onCalcBasisClick) { Text("计算公式") }
                 }
             }
         }
     }
 }
 
+@OptIn(ExperimentalLayoutApi::class)
 @Composable
-private fun MicroPill(
-    text: String,
-    highlighted: Boolean = false,
-    onClick: () -> Unit,
+internal fun EnergyDetails(day: Day, showBalance: Boolean = true) {
+    val estimate = day.energyEstimate ?: return
+    val maintenance = estimate.maintenanceFor(day.dayType)
+    val scheme = MaterialTheme.colorScheme
+    Surface(color = scheme.surfaceContainerLow, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
+        Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                Text("全天消耗估计", style = MaterialTheme.typography.titleMedium)
+                Text("${maintenance.display(0)} kcal", style = MaterialTheme.typography.titleLarge, color = scheme.primary)
+            }
+            val activity = maintenance - estimate.bmr
+            FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                Text("基础代谢 ${estimate.bmr.display(0)}", style = MaterialTheme.typography.bodyLarge)
+                Text("活动等 ${activity.display(0)}", style = MaterialTheme.typography.bodyLarge)
+            }
+            day.target?.let { target ->
+                val planned = maintenance - target.kcal
+                val difference = if (showBalance) "${planned.abs().display(0)} kcal · " else ""
+                Text("${target.mode.badge} · 计划${planned.balanceLabel()} $difference${percent(planned.abs(), maintenance)}",
+                    style = MaterialTheme.typography.bodyLarge, color = scheme.tertiary)
+            }
+            if (showBalance && day.meals.isNotEmpty()) {
+                val difference = maintenance - day.total.kcal
+                Text("按已记 ${day.meals.size} 餐估算 · ${difference.balanceLabel()} ${difference.abs().display(0)} kcal",
+                    style = MaterialTheme.typography.titleMedium, color = scheme.primary)
+            }
+        }
+    }
+}
+
+@Composable
+fun WeekProgress(
+    week: RecordingWeek,
+    selected: LocalDate,
+    today: LocalDate,
+    expanded: Boolean,
+    onToggle: () -> Unit,
+    onSelectDate: (LocalDate) -> Unit,
 ) {
-    Surface(
-        onClick = onClick,
-        color = if (highlighted) MaterialTheme.colorScheme.primaryContainer else MaterialTheme.colorScheme.surfaceContainerLow,
-        shape = CircleShape,
-        modifier = Modifier.defaultMinSize(minHeight = 48.dp),
-    ) {
-        Box(
-            Modifier.padding(horizontal = 12.dp, vertical = 6.dp),
-            contentAlignment = Alignment.Center,
-        ) {
-            Text(
-                text = text,
-                style = MaterialTheme.typography.labelMedium,
-                color = if (highlighted) MaterialTheme.colorScheme.onPrimaryContainer else MaterialTheme.colorScheme.onSurfaceVariant,
-            )
+    val scheme = MaterialTheme.colorScheme
+    val days = week.recorded.size
+    val heading = when {
+        days == 7 -> "🎉 整周都记下来了"
+        days == 0 -> "🌱 一周从一餐开始"
+        week.streak >= 3 -> "🌿 连续记录 ${week.streak} 天"
+        else -> "🌱 已点亮 $days 天"
+    }
+    Surface(color = scheme.surface, shape = RoundedCornerShape(18.dp)) {
+        Column(Modifier.padding(horizontal = 12.dp, vertical = 6.dp)) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text(heading, style = MaterialTheme.typography.titleMedium, modifier = Modifier.weight(1f))
+                TextButton(onClick = onToggle) { Text(if (expanded) "收起趋势 ▴" else "近 7 天趋势 ▾") }
+            }
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
+                week.dates.forEachIndexed { index, date ->
+                    val done = date in week.recorded
+                    val color = when {
+                        done -> scheme.primary
+                        date == selected -> scheme.tertiary
+                        date > today -> scheme.onSurfaceVariant
+                        else -> scheme.onSurface
+                    }
+                    Column(Modifier.weight(1f).clip(RoundedCornerShape(10.dp))
+                        .background(if (date == selected) scheme.secondaryContainer else Color.Transparent)
+                        .clickable(onClickLabel = "查看${date.monthValue}月${date.dayOfMonth}日") { onSelectDate(date) }
+                        .padding(vertical = 6.dp), horizontalAlignment = Alignment.CenterHorizontally,
+                        verticalArrangement = Arrangement.spacedBy(5.dp)) {
+                        Text("一二三四五六日"[index].toString(), color = color, style = MaterialTheme.typography.labelLarge)
+                        Box(Modifier.sizeIn(minWidth = 28.dp, minHeight = 28.dp)
+                            .background(if (done) scheme.primary else Color.Transparent, CircleShape),
+                            contentAlignment = Alignment.Center) {
+                            Text(date.dayOfMonth.toString(), color = if (done) scheme.onPrimary else color,
+                                style = MaterialTheme.typography.titleSmall)
+                        }
+                    }
+                }
+            }
         }
     }
 }
@@ -438,125 +399,6 @@ fun SevenDayCalorieSparkline(
     }
 }
 
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-fun MealEntryCard(
-    day: Day,
-    meal: Meal,
-    onEditTime: () -> Unit,
-    onToggleExactFactor: () -> Unit,
-    onEditContent: () -> Unit,
-    onDelete: () -> Unit,
-) {
-    var expanded by rememberSaveable(meal.id.toString()) { mutableStateOf(false) }
-
-    Surface(
-        onClick = { expanded = !expanded },
-        color = MaterialTheme.colorScheme.surface,
-        shape = RoundedCornerShape(16.dp),
-        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
-        modifier = Modifier
-            .fillMaxWidth()
-            .animateContentSize(),
-    ) {
-        Column(
-            Modifier.padding(16.dp),
-            verticalArrangement = Arrangement.spacedBy(6.dp),
-        ) {
-            Row(
-                Modifier.fillMaxWidth(),
-                verticalAlignment = Alignment.CenterVertically,
-                horizontalArrangement = Arrangement.spacedBy(10.dp),
-            ) {
-                Text(
-                    text = meal.time.toString(),
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.primary,
-                )
-                Text(
-                    text = "${meal.adjusted.kcal.display(0)} kcal",
-                    style = MaterialTheme.typography.titleMedium,
-                    fontWeight = FontWeight.Bold,
-                )
-                Text(
-                    text = meal.note.ifBlank { "未写菜名" },
-                    style = MaterialTheme.typography.bodyLarge,
-                    color = if (meal.note.isBlank()) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface,
-                    maxLines = 1,
-                    overflow = TextOverflow.Ellipsis,
-                    modifier = Modifier.weight(1f),
-                )
-                Text(
-                    text = if (expanded) "▴" else "▾",
-                    style = MaterialTheme.typography.titleMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-            }
-
-            FlowRow(
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-                verticalArrangement = Arrangement.spacedBy(4.dp),
-            ) {
-                Text(
-                    text = day.portions(meal),
-                    style = MaterialTheme.typography.bodyMedium,
-                    color = MaterialTheme.colorScheme.onSurfaceVariant,
-                )
-                if (meal.isExactWeight || meal.factor.compareTo(BigDecimal.ONE) == 0) {
-                    Surface(
-                        color = MaterialTheme.colorScheme.surfaceContainerHigh,
-                        shape = CircleShape,
-                    ) {
-                        Text(
-                            text = "原值 ×1.00",
-                            style = MaterialTheme.typography.labelMedium,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                        )
-                    }
-                } else {
-                    Surface(
-                        color = MaterialTheme.colorScheme.primaryContainer.copy(alpha = 0.55f),
-                        shape = CircleShape,
-                    ) {
-                        Text(
-                            text = "×${meal.factor.display(2)}",
-                            style = MaterialTheme.typography.labelMedium,
-                            color = MaterialTheme.colorScheme.onPrimaryContainer,
-                            modifier = Modifier.padding(horizontal = 8.dp, vertical = 2.dp),
-                        )
-                    }
-                }
-            }
-
-            if (expanded) {
-                HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
-                day.details(meal).forEach { detailLine ->
-                    Text(
-                        text = detailLine,
-                        style = MaterialTheme.typography.bodyMedium,
-                        color = MaterialTheme.colorScheme.onSurfaceVariant,
-                    )
-                }
-                FlowRow(
-                    horizontalArrangement = Arrangement.spacedBy(4.dp),
-                ) {
-                    TextButton(onClick = onEditTime) { Text("改时间") }
-                    TextButton(onClick = onToggleExactFactor) {
-                        Text(
-                            if (meal.factor.compareTo(BigDecimal.ONE) == 0) "恢复新餐系数" else "按原值 ×1.00"
-                        )
-                    }
-                    TextButton(onClick = onEditContent) { Text("编辑内容") }
-                    TextButton(
-                        onClick = onDelete,
-                        colors = ButtonDefaults.textButtonColors(contentColor = LocalCpfColors.current.gentleError),
-                    ) { Text("删除") }
-                }
-            }
-        }
-    }
-}
-
 @Composable
 fun DualAddBottomBar(
     enabled: Boolean,
@@ -567,50 +409,18 @@ fun DualAddBottomBar(
     if (imeBottom > 40.dp) return
 
     Box(
-        modifier = Modifier
-            .fillMaxWidth()
-            .navigationBarsPadding()
-            .padding(horizontal = 24.dp, vertical = 10.dp),
+        modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)
+            .navigationBarsPadding().padding(horizontal = 16.dp, vertical = 10.dp),
         contentAlignment = Alignment.Center,
     ) {
-        Surface(
-            color = MaterialTheme.colorScheme.surfaceContainerHigh,
-            shape = CircleShape,
-            shadowElevation = 4.dp,
-            modifier = Modifier.widthIn(max = 520.dp),
-        ) {
-            Row(
-                Modifier
-                    .fillMaxWidth()
-                    .padding(6.dp),
-                horizontalArrangement = Arrangement.spacedBy(8.dp),
-            ) {
-                Button(
-                    enabled = enabled,
-                    onClick = onSmartPaste,
-                    shape = CircleShape,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp),
-                ) {
-                    Text("智能粘贴", fontWeight = FontWeight.Bold)
-                }
-                FilledTonalButton(
-                    enabled = enabled,
-                    onClick = onManualInput,
-                    shape = CircleShape,
-                    contentPadding = PaddingValues(horizontal = 12.dp, vertical = 12.dp),
-                    colors = ButtonDefaults.filledTonalButtonColors(
-                        containerColor = MaterialTheme.colorScheme.primaryContainer,
-                        contentColor = MaterialTheme.colorScheme.onPrimaryContainer,
-                    ),
-                    modifier = Modifier
-                        .weight(1f)
-                        .heightIn(min = 48.dp),
-                ) {
-                    Text("手动输入", fontWeight = FontWeight.SemiBold)
-                }
+        Row(Modifier.widthIn(max = 520.dp).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+            Button(onClick = onSmartPaste, enabled = enabled, shape = RoundedCornerShape(14.dp),
+                contentPadding = PaddingValues(8.dp), modifier = Modifier.weight(1f).heightIn(min = 50.dp)) {
+                Text("智能粘贴", style = MaterialTheme.typography.titleMedium)
+            }
+            FilledTonalButton(onClick = onManualInput, enabled = enabled, shape = RoundedCornerShape(14.dp),
+                contentPadding = PaddingValues(8.dp), modifier = Modifier.weight(1f).heightIn(min = 50.dp)) {
+                Text("手动输入", style = MaterialTheme.typography.titleMedium)
             }
         }
     }
@@ -619,8 +429,8 @@ fun DualAddBottomBar(
 @Composable
 fun MarkdownSplitNoteSection(
     note: String,
-    titleBadge: String = "以下为自由备注 · 支持 Markdown",
-    placeholder: String = "轻点此处写下今天的饮食感受、训练状态或随笔（支持标题、列表、代码块和额外 --- 分隔线）",
+    titleBadge: String = "随手记",
+    placeholder: String = "今天吃得怎么样？记下饱腹感、训练或心情…",
     onSaveNote: (String) -> Unit,
 ) {
     var editing by rememberSaveable { mutableStateOf(false) }
@@ -664,13 +474,13 @@ fun MarkdownSplitNoteSection(
                         verticalAlignment = Alignment.CenterVertically,
                     ) {
                         Text(
-                            text = "编辑自由备注（上方计算数据不会受影响）",
+                            text = "编辑备注",
                             style = MaterialTheme.typography.labelMedium,
                             color = MaterialTheme.colorScheme.primary,
                         )
                         Row {
                             TextButton(onClick = { draft = note; editing = false }) { Text("取消") }
-                            Button(onClick = { editing = false; onSaveNote(draft) }) { Text("完成保存") }
+                            Button(onClick = { editing = false; onSaveNote(draft) }) { Text("保存") }
                         }
                     }
                     OutlinedTextField(

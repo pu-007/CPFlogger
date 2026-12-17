@@ -437,7 +437,6 @@ fun MealSlotCardsDeck(
                                 modifier = Modifier.fillMaxWidth(),
                             ) {
                                 Column(Modifier.padding(10.dp), verticalArrangement = Arrangement.spacedBy(4.dp)) {
-                                    Text("原表提示仅供对照，当前说明见页面顶部。", style = MaterialTheme.typography.labelMedium)
                                     (card.tips + card.extraNotes).forEach { tip ->
                                         RichMarkdownText(
                                             text = "💡 $tip",
