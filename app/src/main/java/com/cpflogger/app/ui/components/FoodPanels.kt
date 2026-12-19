@@ -32,7 +32,6 @@ fun EnergyStrip(macros: Macros, target: Target? = null) {
         BoxWithConstraints(Modifier.fillMaxWidth()) {
             val targets = target?.energyShares.orEmpty()
             val compact = targets.isNotEmpty() && maxWidth < 322.dp * LocalDensity.current.fontScale
-            val scheme = MaterialTheme.colorScheme
             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 parts.forEachIndexed { index, part ->
                     val delta = targets.getOrNull(index)?.let { part - it }
@@ -47,10 +46,9 @@ fun EnergyStrip(macros: Macros, target: Target? = null) {
                     Text(buildAnnotatedString {
                         append(label)
                         append(if (compact) "\n" else " ")
-                        append("$part%")
+                        withStyle(SpanStyle(fontWeight = FontWeight.Bold)) { append("$part%") }
                         if (delta != null && delta != 0) {
-                            withStyle(SpanStyle(color = if (delta > 0) c.overTarget else scheme.primary,
-                                fontSize = 0.86.em,fontWeight = FontWeight.Bold)) {
+                            withStyle(SpanStyle(fontSize = 0.92.em,fontWeight = FontWeight.Medium)) {
                                 append(if (delta > 0) " +$delta%" else " $delta%")
                             }
                         }
@@ -95,13 +93,24 @@ fun SourcePanel(scores: Map<String,Int>, daily: Boolean = false, suggest: Boolea
     if (scores.isEmpty() && extra.isBlank()) return
     var group by remember { mutableIntStateOf(-1) }
     val groups = listOf(vitaminFoods,mineralFoods)
-    val names = listOf("🌿 维生素","💎 矿物质")
+    val names = listOf("维生素","矿物质")
     FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
         groups.forEachIndexed { index, items ->
             val known = scores.inGroup(items)
             TextButton(onClick = { group = index },contentPadding = PaddingValues(3.dp)) {
                 val count = if (known.isEmpty()) "—" else if (daily) "${known.covered()}/${known.size}" else "${known.covered()} 种"
-                Text("${names[index]}  $count  ›")
+                Column(horizontalAlignment = Alignment.CenterHorizontally,verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                    ActionLabel(if (index == 0) MealGlyph.Leaf else MealGlyph.Crystal,"${names[index]}  $count  ›")
+                    if (daily) Row(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
+                        items.keys.forEach { key ->
+                            val score = known[key]
+                            val ink = if (index == 0) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.tertiary
+                            val dot = RoundedCornerShape(50)
+                            Box(Modifier.size(7.dp).border(1.dp,ink.copy(alpha = if (score == null) .18f else .65f),dot)
+                                .background(ink.copy(alpha = (score ?: 0)/3f),dot))
+                        }
+                    }
+                }
             }
         }
         if (analyze != null) TextButton(onClick = analyze) { Text("✨") }

@@ -43,6 +43,7 @@ class ModelClient(private val config: Service) {
         val model = LLModel(LLMProvider.OpenAI, if (pictures.isEmpty()) config.model else config.vision.ifBlank { config.model },
             listOf(LLMCapability.Completion,LLMCapability.OpenAIEndpoint.Completions,LLMCapability.Tools,LLMCapability.Vision.Image))
         val tools = listOf(
+            "cardio" to "计算额外有氧净消耗，不写入。输入 项目 体重kg 分钟，支持步行、快走、慢跑、休闲骑行、慢速自由泳；其他需再加 MET；手表只加活动千卡。",
             "range" to "逐日统计，输入 起始日期/结束日期，如 2026-12-14/2026-12-19，最多90天",
             "meals" to "按日期和菜名查原餐与ID，输入 起始日期/结束日期 菜名",
             "budget" to "当天目标与剩余克数，输入 YYYY-MM-DD",

@@ -19,6 +19,7 @@ import java.time.format.DateTimeFormatter
 @Composable
 fun WeeklyCardioReviewSheet(
     weekEnd: LocalDate,
+    entries: List<com.cpflogger.app.domain.CardioEntry>,
     existing: WeeklyCardioReview?,
     plannedKcal: BigDecimal,
     nextPlan: PlanEntry?,
@@ -27,10 +28,10 @@ fun WeeklyCardioReviewSheet(
 ) {
     val nextMonday = weekEnd.plusDays(1)
     val canPlan = nextMonday > LocalDate.now() && nextPlan != null
-    var minutesText by rememberSaveable(weekEnd.toString()) { mutableStateOf(existing?.actualMinutes?.toString().orEmpty()) }
-    var kcalText by rememberSaveable(weekEnd.toString()) { mutableStateOf(existing?.actualKcal?.display(0).orEmpty()) }
+    var minutesText by rememberSaveable(weekEnd.toString()) { mutableStateOf(if (entries.isEmpty()) existing?.actualMinutes?.toString().orEmpty() else entries.sumOf { it.minutes }.toString()) }
+    var kcalText by rememberSaveable(weekEnd.toString()) { mutableStateOf(if (entries.isEmpty()) existing?.actualKcal?.display(0).orEmpty() else entries.sumOf { it.kcal }.toString()) }
     var changeNext by rememberSaveable(weekEnd.toString()) { mutableStateOf(false) }
-    var showActualKcal by rememberSaveable(weekEnd.toString()) { mutableStateOf(existing?.actualKcal != null) }
+    var showActualKcal by rememberSaveable(weekEnd.toString()) { mutableStateOf(entries.isNotEmpty() || existing?.actualKcal != null) }
     var showExplanation by rememberSaveable(weekEnd.toString()) { mutableStateOf(false) }
     var nextMinutesText by rememberSaveable(weekEnd.toString()) { mutableStateOf((existing?.nextMinutes ?: nextPlan?.weeklyCardioMinutes)?.toString().orEmpty()) }
     var nextKcalText by rememberSaveable(weekEnd.toString()) { mutableStateOf((existing?.nextKcal ?: nextPlan?.weeklyCardioKcal)?.display(0).orEmpty()) }

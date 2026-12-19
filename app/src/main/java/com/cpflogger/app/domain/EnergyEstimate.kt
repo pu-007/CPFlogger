@@ -7,6 +7,7 @@ data class EnergyEstimate(
     val bmr: BigDecimal,
     val restMaintenance: BigDecimal,
     val trainingMaintenance: BigDecimal,
+    val plannedCardio: BigDecimal? = null,
 ) {
     fun maintenanceFor(dayType: DayType?): BigDecimal =
         if (dayType == DayType.TRAINING) trainingMaintenance else restMaintenance
@@ -19,7 +20,7 @@ data class EnergyEstimate(
             val rest = bmr.divide(BigDecimal("0.7"), MathContext.DECIMAL128) +
                 plan.weeklyCardioKcal.coerceAtLeast(BigDecimal.ZERO).divide(BigDecimal("7"), MathContext.DECIMAL128)
             val lifting = if (plan.hasLifting) SongSongFormulaEngine.liftingBurnKcal(plan.gender, plan.trainingLevel) else BigDecimal.ZERO
-            return EnergyEstimate(bmr, rest, rest + lifting)
+            return EnergyEstimate(bmr, rest, rest + lifting, plan.weeklyCardioKcal.coerceAtLeast(BigDecimal.ZERO).divide(BigDecimal("7"), MathContext.DECIMAL128))
         }
     }
 }
@@ -72,6 +73,6 @@ fun intakeStats(summaries: List<DaySummary>): IntakeStats? {
         estimateDays = estimates.size,
         averageDeficit = average(estimates) { requireNotNull(it.maintenanceKcal) - it.adjustedMacros.kcal },
         planDays = plans.size,
-        averagePlannedDeficit = average(plans) { requireNotNull(it.maintenanceKcal) - requireNotNull(it.targetKcal) },
+        averagePlannedDeficit = average(plans) { requireNotNull(it.plannedMaintenance ?: it.maintenanceKcal) - requireNotNull(it.targetKcal) },
     )
 }

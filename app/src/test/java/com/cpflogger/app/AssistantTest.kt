@@ -35,8 +35,40 @@ class AssistantTest {
         AppUiState(selectedDate = date, day = journal.load(date),summaries = journal.listDaySummaries(),library = journal.library()),
         options,memory,skills) { listOf(Citation("指南","章节 $it")) }
 
+    @Test fun cardioIsIndependentOfPlanAndRoundTrips() {
+        val estimate = EnergyEstimate(1400.toBigDecimal(),2100.toBigDecimal(),2400.toBigDecimal(),100.toBigDecimal())
+        val before = journal.update(date) { it.copy(energyEstimate = estimate,meals = listOf(meal),note = note) }
+        val walk = requireNotNull(CardioEntry.calculate("快走 68 20"))
+        val run = requireNotNull(CardioEntry.calculate("慢跑 68 15"))
+        assertEquals(86,walk.kcal)
+        assertEquals(128,run.kcal)
+        journal.update(date) { it.replaceCardio(null,walk).replaceCardio(null,run) }
+        val loaded = journal.load(date)
+        assertEquals(listOf(walk,run),loaded.cardio)
+        assertEquals(2214.toBigDecimal(),loaded.actualBurn)
+        val legacy = before.copy(energyEstimate = estimate.copy(plannedCardio = null))
+        assertEquals("2000",legacy.actualBurn!!.display(0))
+        assertEquals(legacy.actualBurn,legacy.copy(date = date.minusYears(1)).actualBurn)
+        assertEquals(2514.toBigDecimal(),loaded.copy(dayType = DayType.TRAINING).actualBurn)
+        assertEquals(before.target,loaded.target)
+        assertEquals(note,loaded.note)
+        assertTrue(journal.load(date.plusDays(1)).cardio.isEmpty())
+        val summary = journal.listDaySummaries().first { it.date == date }
+        assertEquals(2100.toBigDecimal(),summary.plannedMaintenance)
+        assertEquals(2214.toBigDecimal(),summary.maintenanceKcal)
+        journal.update(date) { it.replaceCardio(walk,walk.copy(kcal = 90)).replaceCardio(run,null) }
+        assertEquals(2090.toBigDecimal(),journal.load(date).actualBurn)
+    }
+
+    @Test fun cardioToolValidatesWithoutWriting() {
+        val assistant = context(AiOptions(access = "仅手动引用"))
+        assertTrue(assistant.lookup("cardio","慢跑 68 15").contains("128 kcal"))
+        assertTrue(journal.load(date).cardio.isEmpty())
+        listOf("慢跑 -1 15","休闲骑行 68 1441","手表 -10","其他 68 20 0","快走 68 10 多余").forEach { assertNull(CardioEntry.calculate(it)) }
+    }
+
     @Test fun onlyRelevantSkillsSelected() {
-        assertEquals(12,skills.size)
+        assertEquals(13,skills.size)
         skills.forEach { lines ->
             assertTrue(lines.first().startsWith("# "))
             assertTrue(lines[1].split('|').all { it.isNotBlank() })

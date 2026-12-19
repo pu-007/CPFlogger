@@ -106,7 +106,7 @@ class AssistantSession(private val app: Application,private val model: DayModel,
                 require(size > 0)
                 String(buffer,0,size)
             }
-            listOf(Citation("文本附件 ${refs.size+1}",text))
+            listOf(Citation("文本附件 · ${uri.lastPathSegment?.substringAfterLast('/')?.takeLast(48)} · ${uri.hashCode().toUInt().toString(16)}",text))
         }
     }
     fun send() {
@@ -125,7 +125,8 @@ class AssistantSession(private val app: Application,private val model: DayModel,
             try {
                 val (reply,sources) = withContext(Dispatchers.IO) {
                     val context = AssistantContext(app.assets,model.journal,model.referenceRepo,state,config,personal)
-                    val (instructions,input) = context.build(query,selected,newPhotos.isNotEmpty())
+                    val cardio = prior.any { it.user && "有氧" in it.text }
+                    val (instructions,input) = context.build(if (cardio) "有氧对话：$query" else query,selected,newPhotos.isNotEmpty())
                     val answer = ModelClient(config.service).ask(instructions,prior,input,newPhotos.map { app.photoDraft(it).readBytes() },context::lookup)
                     answer to context.used.values.toList()
                 }

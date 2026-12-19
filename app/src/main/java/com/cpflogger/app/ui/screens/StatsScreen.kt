@@ -420,10 +420,10 @@ private fun ScoreDistribution(recorded: List<DaySummary>) {
         ScoreBand.entries.forEachIndexed { i, band -> LegendDot(colors[i], band.label) }
     }
     MealMetric.entries.forEach { metric ->
-        val counts = recorded.mapNotNull { it.dailyScores[metric] }.groupingBy { ScoreBand.of(it) }.eachCount()
+        val counts = recorded.mapNotNull { it.dailyScores[metric] }.groupingBy { ScoreBand.of(if (metric == MealMetric.SALT) 5-it else it) }.eachCount()
         if (counts.isNotEmpty()) {
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(metric.label, style = MaterialTheme.typography.titleSmall)
+                Text(if (metric == MealMetric.SALT) "控盐" else metric.label, style = MaterialTheme.typography.titleSmall)
                 Text(ScoreBand.entries.mapNotNull { band -> counts[band]?.let { "${band.label} $it 天" } }.joinToString("  "),
                     style = MaterialTheme.typography.bodyLarge)
             }

@@ -225,7 +225,7 @@ fun SettingsScreen(
             }
 
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                NumberField(cardioText, { cardioText = it }, "每周有氧 (kcal)", Modifier.width(168.dp), error = decimal(cardioText) == null)
+                NumberField(cardioText, { cardioText = it }, "每周有氧预期 (kcal)", Modifier.width(190.dp), error = decimal(cardioText) == null)
                 TextButton(onClick = onOpenCardioSheet, modifier = Modifier.align(Alignment.CenterVertically)) { Text("估算有氧") }
             }
             Text("日均有氧 ${cardio.divide(BigDecimal("7"), 0, java.math.RoundingMode.HALF_UP)} kcal", style = MaterialTheme.typography.bodyLarge)

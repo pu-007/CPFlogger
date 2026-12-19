@@ -265,7 +265,9 @@ class Journal(val root: File) {
                 searchKeywords = keywords,
                 dailyScores = day?.dailyScores.orEmpty(),
                 sources = day?.sources.orEmpty(), links = day?.meals.orEmpty().mapNotNull { it.libraryId },
-                maintenanceKcal = day?.energyEstimate?.maintenanceFor(day.dayType),
+                maintenanceKcal = day?.actualBurn,
+                plannedMaintenance = day?.energyEstimate?.maintenanceFor(day.dayType),
+                cardio = day?.cardio.orEmpty(),
             )
         }
     }

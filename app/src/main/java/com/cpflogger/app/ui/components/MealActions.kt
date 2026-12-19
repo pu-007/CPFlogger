@@ -19,6 +19,10 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.unit.dp
 
 enum class MealGlyph(data: String) {
+    Pulse("M2 12H7L10 4L14 20L17 12H22"),
+    Leaf("M5 19C0 6 13 6 21 3C20 15 16 22 5 19Z M3 22L15 10 M9 16V11 M11 14H16"),
+    Crystal("M3 9L8 3H16L21 9L12 21Z M3 9H21 M12 3L8 9L12 21L16 9Z"),
+    File("M5 5Q5 3 7 3H14L20 9V19Q20 21 18 21H7Q5 21 5 19Z M14 3V9H20 M9 13H16 M9 17H14"),
     Add("M5 12H19 M12 5V19"),
     Link("M9 15L15 9 M8 10L5 13C0 18 6 24 11 19L14 16 M10 8L13 5C18 0 24 6 19 11L16 14"),
     Edit("M4 16L16 4Q18 2 20 4Q22 6 20 8L8 20L3 21Z M14 6L18 10"),

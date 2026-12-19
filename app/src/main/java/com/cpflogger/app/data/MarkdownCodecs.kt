@@ -82,7 +82,9 @@ object DayMarkdown {
                 append(" energyBmr=${estimate.bmr.toPlainString()}")
                 append(" energyRest=${estimate.restMaintenance.toPlainString()}")
                 append(" energyTraining=${estimate.trainingMaintenance.toPlainString()}")
+                estimate.plannedCardio?.let { append(" energyCardio=${it.toPlainString()}") }
             }
+            if (day.cardio.isNotEmpty()) append(" exercise=${day.cardio.joinToString(",") { it.encode() }}")
             day.weeklyCardioReview?.let { review ->
                 append(" cardioPlanned=${review.plannedKcal.toPlainString()}")
                 append(" cardioMinutes=${review.actualMinutes}")
@@ -113,6 +115,7 @@ object DayMarkdown {
             add("新餐估算 ×${day.factor.display(2)}")
         }.joinToString(" · ")
         appendLine("- $phaseLine")
+        day.cardio.forEach { entry -> appendLine("- 有氧 · ${entry.kind} ${if (entry.minutes > 0) "${entry.minutes} 分钟" else ""} +${entry.kcal} kcal") }
         day.body?.let { b ->
             appendLine("- 身高 ${b.heightCm.display()} cm · 体重 ${b.weightKg.display()} kg · BMI ${b.bmi.display()} · 实测 ${b.measuredOn}")
         }
@@ -219,7 +222,8 @@ object DayMarkdown {
             formulaVersion = head["formulaVer"] ?: "songsong-1.0",
             energyEstimate = listOf("energyBmr", "energyRest", "energyTraining")
                 .mapNotNull { head[it]?.toBigDecimalOrNull()?.takeIf { amount -> amount.signum() > 0 } }
-                .takeIf { it.size == 3 }?.let { EnergyEstimate(it[0], it[1], it[2]) },
+                .takeIf { it.size == 3 }?.let { EnergyEstimate(it[0], it[1], it[2],head["energyCardio"]?.toBigDecimal()) },
+            cardio = head["exercise"]?.split(',')?.map(CardioEntry::decode).orEmpty(),
             weeklyCardioReview = head["cardioMinutes"]?.toInt()?.let { minutes ->
                 WeeklyCardioReview(
                     plannedKcal = requireNotNull(head["cardioPlanned"]).toBigDecimal(),

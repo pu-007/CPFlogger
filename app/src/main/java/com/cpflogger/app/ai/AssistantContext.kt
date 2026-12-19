@@ -21,6 +21,7 @@ data class Citation(val label: String, val content: String, val date: LocalDate?
     }
 }
 fun Day.citation() = Citation(date.toString(), buildString {
+    appendLine("有氧 ${cardio.sumOf { it.kcal }} kcal，评分（盐为盐量）$dailyScores，来源 $sources")
     val goal = target?.let { "目标 ${it.kcal.display()}kcal ${it.quotas.displaySlash()}g" } ?: "未设置目标"
     appendLine("$date ${phase?.label.orEmpty()} ${dayType?.label.orEmpty()} ${if (meals.isEmpty()) "无记录" else "计入 ${total.displaySlash()}g ${total.kcal.display()}kcal"}，$goal，系数 $factor")
     for (m in meals) appendLine("${m.id} ${m.time} 原始 ${m.toEditableInput()} ×${m.factor}")
@@ -73,6 +74,7 @@ class AssistantContext(private val journal: Journal, private val state: AppUiSta
         return result
     }
     fun lookup(name: String, q: String): String {
+        if (name == "cardio") return CardioEntry.calculate(q)?.let { "${it.kind} ${it.minutes} 分钟，新增约 ${it.kcal} kcal；候选行：有氧 $q" } ?: "请核对项目、体重和分钟，如 慢跑 68 15"
         if (!auto && name !in setOf("estimate","portion","preview","guide")) return "仅允许手动引用，请让用户用 @ 指定"
         if (remaining < 10 && name !in setOf("estimate","portion","preview")) return "资料已达上限，请缩小范围"
         val requestedDate = when (q) {

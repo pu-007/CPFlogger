@@ -279,6 +279,7 @@ data class Day(
     val isPersisted: Boolean = false,
     val energyEstimate: EnergyEstimate? = null,
     val weeklyCardioReview: WeeklyCardioReview? = null,
+    val cardio: List<CardioEntry> = emptyList(),
 ) {
     val total: Macros = meals.fold(Macros.ZERO) { sum, meal -> sum + meal.adjusted }
 
@@ -323,6 +324,8 @@ data class DaySummary(
     val searchKeywords: String = "",
     val dailyScores: Map<MealMetric, Int> = emptyMap(),
     val maintenanceKcal: BigDecimal? = null,
+    val plannedMaintenance: BigDecimal? = maintenanceKcal,
+    val cardio: List<CardioEntry> = emptyList(),
     val sources: Map<String,Int> = emptyMap(),
     val links: List<UUID> = emptyList(),
 )

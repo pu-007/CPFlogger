@@ -470,7 +470,9 @@ private fun CpfAppRoot(
                                 }
                             } else {
                                 holder.SaveableStateProvider("day") { DayPageContent(
-                                    ai = ai, onAnalyze = { newChat("分析这天的饮食和营养来源",listOf(day.citation())) },
+                                    ai = ai, onAnalyze = { newChat("分析这天的饮食、营养评分和剩余配额，给两个食物搭配建议",listOf(day.citation())) },
+                                    onCardio = { old, next, done -> model.commitDay(day.date,{ it.replaceCardio(old,next) }) { done() } },
+                                    askCardio = { newChat("帮我估算 ${day.date} 的额外有氧消耗，先询问运动情况和可能重叠的步数。",listOf(Citation("有氧修正", "体重 ${day.body?.weightKg ?: "未知"} kg，已记 ${day.cardio.map { it.kind to it.kcal }}"))) },
                                     day = day,
                                     state = state,
                                     onQuickSetupClick = ::openSetup,
@@ -661,6 +663,7 @@ private fun CpfAppRoot(
             val weekEnd = weekEndingOn(state.selectedDate)
             WeeklyCardioReviewSheet(
                 weekEnd = weekEnd,
+                entries = state.summaries.filter { it.date in weekEnd.minusDays(6)..weekEnd }.flatMap { it.cardio },
                 existing = state.weeklyCardioReview,
                 plannedKcal = EffectivePlanResolver.planEffectiveOn(state.plans, weekEnd)?.weeklyCardioKcal ?: BigDecimal.ZERO,
                 nextPlan = EffectivePlanResolver.planEffectiveOn(state.plans, weekEnd.plusDays(1)),
@@ -857,6 +860,8 @@ private fun CpfAppRoot(
 @Composable
 private fun DayPageContent(
     ai: Boolean, onAnalyze: () -> Unit,
+    onCardio: (CardioEntry?, CardioEntry?, () -> Unit) -> Unit,
+    askCardio: () -> Unit,
     day: Day,
     state: AppUiState,
     onQuickSetupClick: () -> Unit,
@@ -948,6 +953,7 @@ private fun DayPageContent(
             DaySummaryCard(
                 day = day,
                 hasLifting = state.activePlan?.hasLifting ?: false,
+                onCardio = onCardio, askCardio = askCardio.takeIf { ai }, analyze = onAnalyze.takeIf { ai },
                 onEditTargetClick = onEditTargetClick,
                 onSwitchDayType = onSwitchDayType,
                 onFactorClick = onEditFactorClick,
@@ -959,14 +965,7 @@ private fun DayPageContent(
         item(key = "sparkline") {
             Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 if (state.activePlan != null && state.selectedDate <= state.today && state.selectedDate.dayOfWeek.value >= 6) {
-                    FilledTonalButton(onClick = onCardioReview, modifier = Modifier.fillMaxWidth()) {
-                        Text(if (state.weeklyCardioReview == null) "本周有氧复盘" else "查看本周有氧复盘")
-                    }
-                }
-                if (day.sources.isNotEmpty()) Surface(shape = RoundedCornerShape(18.dp)) {
-                    Column(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 6.dp)) {
-                        SourcePanel(day.sources, daily = true, suggest = day.meals.size >= 2, analyze = onAnalyze.takeIf { ai })
-                    }
+                    CardioReviewButton(if (state.weeklyCardioReview == null) "本周有氧复盘" else "查看本周有氧复盘", onCardioReview)
                 }
                 WeekProgress(
                     week = remember(state.summaries, day.date, state.today) {
@@ -1059,7 +1058,7 @@ private fun DayPageContent(
 
         if (state.activePlan != null && state.selectedDate <= state.today && state.selectedDate.dayOfWeek.value < 6) {
             item(key = "weekly_cardio_review") {
-                TextButton(onClick = onCardioReview) { Text("每周有氧复盘") }
+                CardioReviewButton("每周有氧复盘",onCardioReview)
             }
         }
 

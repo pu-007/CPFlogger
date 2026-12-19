@@ -133,9 +133,10 @@ fun DailyKnowledgeTipCard(date: LocalDate, onOpenVideo: (String) -> Unit) {
 fun ScoreRow(scores: Map<MealMetric, Int>, modifier: Modifier = Modifier, showNumber: Boolean = true) {
     FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         MealMetric.entries.forEach { metric ->
-            val score = scores[metric] ?: return@forEach
+            val raw = scores[metric] ?: return@forEach
+            val score = if (metric == MealMetric.SALT) 5-raw else raw
             val value = if (showNumber) "●".repeat(score) + "○".repeat(5-score) else ScoreBand.of(score).label
-            Text("${metric.label.removePrefix("膳食")} $value", style = MaterialTheme.typography.labelMedium,
+            Text("${if (metric == MealMetric.SALT) "控盐" else metric.label.removePrefix("膳食")} $value", style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurface)
         }
     }
@@ -236,7 +237,6 @@ fun MealEntryCard(
                     meal.extras.aminoAcids.takeIf { it.isNotBlank() && it != "未知" }?.let { "蛋白来源 $it" },
                 )
                 SourcePanel(meal.extras.sources, extra = (details + meal.extras.ingredients).filter { it.isNotBlank() }.joinToString(" · "))
-                meal.extras.vitaminHints?.takeIf { it.isNotEmpty() }?.let { VitaminHintRow(it) }
             }
         }
     }
@@ -254,7 +254,7 @@ fun VitaminHintRow(vitamins: Set<Vitamin>) {
         text = {
             Column(Modifier.verticalScroll(rememberScrollState()), verticalArrangement = Arrangement.spacedBy(8.dp)) {
                 Vitamin.entries.filter { it in vitamins }.forEach { Text("${it.name} · ${it.foodSources}") }
-                Text("这餐里这些食物来源较少，接下来几天可以换着搭配。",
+                Text("旧记录提示这些食物来源较少，可以换着搭配。",
                     style = MaterialTheme.typography.bodySmall)
             }
         },

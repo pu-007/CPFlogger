@@ -108,6 +108,12 @@ fun CpfDrawerContent(
                     onClick = onSelectToday,
                     modifier = Modifier.height(48.dp),
                 )
+                if (ai) NavigationDrawerItem(
+                    label = { Text("AI 助手", fontWeight = FontWeight.SemiBold) },
+                    icon = { com.cpflogger.app.ui.components.Glyph(com.cpflogger.app.ui.components.MealGlyph.Magic) },
+                    selected = currentRoute == MainRoute.CHAT, onClick = onCopyPrompt,
+                    modifier = Modifier.height(48.dp),
+                )
                 NavigationDrawerItem(
                     label = { Text("📊 统计与打卡", fontWeight = FontWeight.SemiBold) },
                     selected = currentRoute == MainRoute.STATS,
@@ -259,11 +265,11 @@ fun CpfDrawerContent(
                 ) {
                     Text("⚙️ 设置与目标")
                 }
-                OutlinedButton(
+                if (!ai) OutlinedButton(
                     onClick = onCopyPrompt,
                     shape = CircleShape,
                 ) {
-                    Text(if (ai) "✨ 助手" else "📋 提示词")
+                    Text("📋 提示词")
                 }
             }
         }

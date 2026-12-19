@@ -176,11 +176,12 @@ fun QuickSetupBottomSheet(
                     }
                 }
                 FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                    NumberField(cardioText, { onDraftChange(draft.copy(cardioText = it)) }, "每周有氧 (kcal)",
+                    NumberField(cardioText, { onDraftChange(draft.copy(cardioText = it)) }, "每周预期 (kcal)",
                         Modifier.width(172.dp), error = cardioInvalid)
                     TextButton(onClick = { onOpenReference("好人松松/有氧/16-有氧热量消耗.md", CARDIO_TOOL_ANCHOR) },
                         modifier = Modifier.align(Alignment.CenterVertically)) { Text("估算有氧") }
                 }
+                Text("每周有氧预期推荐先填 0，有固定习惯再设置。额外运动在当天营养详情里记录。",style = MaterialTheme.typography.bodySmall)
                 EnergyFormulaFields(draft.bmrMethod, draft.leanMassText,
                     { onDraftChange(draft.copy(bmrMethod = it)) }, { onDraftChange(draft.copy(leanMassText = it)) },
                     { onOpenReference("好人松松/计算依据/公式与口径对照.md", "formula-choice") })

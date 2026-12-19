@@ -16,6 +16,11 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.draw.clip
+import androidx.compose.ui.focus.onFocusChanged
+import androidx.compose.ui.graphics.Brush
+import androidx.compose.ui.graphics.Color
+import androidx.compose.animation.animateColorAsState
+import com.cpflogger.app.ui.theme.LocalCpfColors
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
 import androidx.compose.ui.platform.LocalContext
@@ -43,7 +48,14 @@ fun Photos(ids: List<UUID>,remove: ((UUID) -> Unit)? = null) {
                     BitmapFactory.Options().apply { inSampleSize = if (viewing == id) 1 else 4 }) }
             }
             image?.let { bitmap ->
-                Image(bitmap.asImageBitmap(),"餐食照片",Modifier.size(70.dp).clip(RoundedCornerShape(12.dp)).clickable { viewing = id },contentScale = ContentScale.Crop)
+                Box {
+                    Image(bitmap.asImageBitmap(),"餐食照片",Modifier.size(76.dp).clip(RoundedCornerShape(14.dp)).clickable { viewing = id },contentScale = ContentScale.Crop)
+                    if (remove != null) IconButton({ remove(id) },Modifier.align(Alignment.TopEnd).size(36.dp).semantics { contentDescription = "移除照片" }) {
+                        Surface(shape = RoundedCornerShape(16.dp),color = MaterialTheme.colorScheme.scrim.copy(alpha = .7f)) {
+                            Text("×",Modifier.padding(horizontal = 7.dp),color = androidx.compose.ui.graphics.Color.White)
+                        }
+                    }
+                }
                 if (viewing == id) AlertDialog(onDismissRequest = { viewing = null }, text = { Image(bitmap.asImageBitmap(),"照片") },
                     confirmButton = { TextButton({ viewing = null }) { Text("关闭") } },dismissButton = {
                         if (remove != null) TextButton({ remove(id); viewing = null }) { Text("移除照片") }
@@ -79,7 +91,7 @@ private fun Candidate(food: Parsed, session: AssistantSession, state: AppUiState
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                     TextButton({ clock = true }) { Text("$time ▾") }
                     TextButton({ edit = !edit }) { Text(if (edit) "完成" else "编辑") }
-                    TextButton({ onLibrary(p,false) }) { Text("☆ 另存") }
+                    TextButton({ onLibrary(p,false) }) { ActionLabel(MealGlyph.Add,"另存") }
                     if (session.menu != null) TextButton({ onLibrary(p,true) }) { Text("更新原餐") }
                 }
                 Button({
@@ -111,9 +123,14 @@ fun AssistantScreen(model: DayModel,state: AppUiState,camera: () -> Unit,setting
     var choose by remember { mutableStateOf(false) }
     var sources by remember { mutableStateOf(false) }
     val picker = rememberLauncherForActivityResult(PickMultipleVisualMedia(MAX_PHOTOS)) { it.forEach { uri -> session.addPhoto(uri) } }
-    val filePicker = rememberLauncherForActivityResult(OpenDocument()) { it?.let(session::file) }
+    val filePicker = rememberLauncherForActivityResult(OpenMultipleDocuments()) { it.distinct().forEach(session::file) }
     val scroll = rememberScrollState()
-    val recent by produceState(emptyList<Chat>(),session.chat) { value = withContext(Dispatchers.IO) { session.personal.chats().take(3) } }
+    val recent by produceState(emptyList<Chat>(),session.chat,history) {
+        if (!history && session.chat.turns.isEmpty()) value = withContext(Dispatchers.IO) { session.personal.chats().take(2) }
+    }
+    val palette = LocalCpfColors.current
+    var composing by remember { mutableStateOf(false) }
+    val rim by animateColorAsState(if (composing) colors.primary else colors.outlineVariant)
     LaunchedEffect(session.chat,session.busy,session.error) {
         if (session.busy) focus.clearFocus()
         if (session.chat.turns.isEmpty() && !session.busy && session.error.isEmpty()) scroll.scrollTo(0)
@@ -122,10 +139,15 @@ fun AssistantScreen(model: DayModel,state: AppUiState,camera: () -> Unit,setting
     fun ask(question: String) { session.draft = question; session.send() }
     fun done() { session.proposalActive = false; feedback("已保存") }
     Column(Modifier.fillMaxSize().imePadding().padding(horizontal = 16.dp)) {
-        Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically) {
-            TextButton(settings,Modifier.weight(1f)) { Text("${session.options.service.model} ▾",maxLines = 1,overflow = TextOverflow.Ellipsis) }
-            TextButton({ history = true }) { Text("历史对话") }
-            TextButton({ session.start() }) { Text("＋ 新对话") }
+        Row(Modifier.fillMaxWidth().padding(bottom = 8.dp),verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+            TextButton(settings,Modifier.weight(1f),contentPadding = PaddingValues(4.dp)) {
+                Glyph(MealGlyph.Magic)
+                Spacer(Modifier.width(6.dp))
+                Text(session.options.service.model.ifBlank { "选择模型" },Modifier.weight(1f),maxLines = 1,overflow = TextOverflow.Ellipsis)
+                Text(" ▾")
+            }
+            IconButton({ history = true },Modifier.semantics { contentDescription = "历史对话" }) { Glyph(MealGlyph.History,colors.secondary) }
+            FilledTonalButton({ session.start() },contentPadding = PaddingValues(horizontal = 14.dp)) { ActionLabel(MealGlyph.Add,"新对话") }
         }
         Column(Modifier.weight(1f).verticalScroll(scroll),verticalArrangement = Arrangement.spacedBy(12.dp)) {
             if (session.chat.turns.isEmpty() && session.photos.isNotEmpty() && !session.busy) {
@@ -138,12 +160,19 @@ fun AssistantScreen(model: DayModel,state: AppUiState,camera: () -> Unit,setting
             }
             if (session.chat.turns.isEmpty() && session.photos.isEmpty() && !session.busy) {
                 Surface(color = colors.primaryContainer,shape = RoundedCornerShape(26.dp),modifier = Modifier.fillMaxWidth()) {
-                    Column(Modifier.padding(22.dp),verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                    Column(Modifier.background(Brush.linearGradient(listOf(palette.assistantStart,palette.assistantEnd))).padding(20.dp),verticalArrangement = Arrangement.spacedBy(9.dp)) {
                         val balance = day.target?.kcal?.minus(day.total.kcal)
                         Text(if (state.isToday) "今天想吃点什么？" else day.date.toString(),style = MaterialTheme.typography.titleMedium)
                         Text(if (balance == null) "已记 ${day.meals.size} 餐" else "${if (balance.signum() < 0) "超出" else "还剩"} ${balance.abs().display(0)} kcal",style = MaterialTheme.typography.headlineLarge,fontWeight = FontWeight.Bold)
                         day.target?.let { t ->
-                            Text(t.quota.mapIndexed { i,q -> "${NUTRIENT_LABELS[i]} ${(q-day.total.grams[i]).display()}g" }.joinToString("   "),style = MaterialTheme.typography.bodyMedium)
+                            Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                t.quota.forEachIndexed { index,quota ->
+                                    Column(Modifier.weight(1f)) {
+                                        Text(NUTRIENT_LABELS[index],style = MaterialTheme.typography.labelMedium,color = colors.onSurfaceVariant)
+                                        Text("${(quota-day.total.grams[index]).display()} g",style = MaterialTheme.typography.titleMedium,color = listOf(palette.carbsDeep,palette.proteinDeep,palette.fatDeep)[index])
+                                    }
+                                }
+                            }
                         }
                     }
                 }
@@ -155,24 +184,51 @@ fun AssistantScreen(model: DayModel,state: AppUiState,camera: () -> Unit,setting
                     MealAction(MealGlyph.Chart,"本周复盘","复盘") { ask("分析本周饮食与营养来源并复盘") })
                 actions.chunked(2).forEach { pair -> Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
                     pair.forEach { action -> Surface(onClick = action.run,shape = RoundedCornerShape(18.dp),modifier = Modifier.weight(1f)) {
-                        Row(Modifier.padding(14.dp),verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(9.dp)) {
-                            Glyph(action.symbol,colors.primary)
-                            Text(if (compact) action.short else action.label,style = MaterialTheme.typography.titleSmall)
+                        Row(Modifier.padding(if (compact) 9.dp else 12.dp),verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                            val (fill,ink) = when (action.symbol) {
+                                MealGlyph.Camera -> palette.carbsLight to palette.carbsDeep
+                                MealGlyph.Edit -> palette.assistantEnd to colors.secondary
+                                MealGlyph.Bowl -> palette.fatLight to palette.fatDeep
+                                else -> palette.proteinLight to palette.proteinDeep
+                            }
+                            Box(Modifier.size(36.dp).background(fill,RoundedCornerShape(13.dp)),contentAlignment = Alignment.Center) { Glyph(action.symbol,ink) }
+                            Text(if (compact) action.short else action.label,style = MaterialTheme.typography.titleSmall,maxLines = 1,overflow = TextOverflow.Ellipsis)
                         }
                     } }
                 } }
-                if (recent.isNotEmpty()) Text("最近对话",style = MaterialTheme.typography.titleMedium)
-                recent.forEach { chat -> TextButton({ session.start(chat) }) { Text(chat.title) } }
+                if (recent.isNotEmpty()) {
+                    Row(verticalAlignment = Alignment.CenterVertically) {
+                        Text("最近对话",Modifier.weight(1f),style = MaterialTheme.typography.titleMedium)
+                        TextButton({ history = true }) { Text("全部历史  ›") }
+                    }
+                    Surface(shape = MaterialTheme.shapes.large) {
+                        Column {
+                            recent.forEachIndexed { index,chat ->
+                                if (index > 0) HorizontalDivider(Modifier.padding(horizontal = 16.dp),color = colors.outlineVariant)
+                                ConversationRow(chat,{ session.start(chat) })
+                            }
+                        }
+                    }
+                }
             }
             session.chat.turns.forEachIndexed { i, turn ->
                 val latest = i == session.chat.turns.lastIndex && !turn.user && session.proposalActive && session.replyDate == day.date
-                if (turn.user) Surface(Modifier.align(Alignment.End),color = colors.primaryContainer,shape = RoundedCornerShape(16.dp)) { Text(turn.text,Modifier.padding(14.dp)) }
+                if (turn.user) Surface(Modifier.align(Alignment.End).padding(start = 30.dp),color = colors.primaryContainer,
+                    shape = RoundedCornerShape(21.dp,21.dp,7.dp,21.dp)) { Text(turn.text,Modifier.padding(horizontal = 16.dp,vertical = 12.dp)) }
                 else {
                     val lines = turn.text.lines()
                     val candidates = if (latest) lines.mapNotNull { parseMeal(it.trim().removePrefix("- ")) }.take(3) else emptyList()
                     val paired = candidates.size == 2 && "健康版" in turn.text && "放纵版" in turn.text
-                    val text = lines.filterNot { it.startsWith("```") || latest && (parseMeal(it.trim().removePrefix("- ")) != null || isProposalLine(it)) || paired && it.trim('*',' ',':','：') in setOf("健康版","放纵版") }.joinToString("\n").trim()
-                    if (text.isNotEmpty()) RichMarkdownText(text)
+                    val text = lines.filterNot { it.startsWith("```") || latest && (parseMeal(it.trim().removePrefix("- ")) != null || isProposalLine(it) || it.trim().startsWith("有氧 ") && CardioEntry.calculate(it.trim().removePrefix("有氧 ")) != null) || paired && it.trim('*',' ',':','：') in setOf("健康版","放纵版") }.joinToString("\n").trim()
+                    if (text.isNotEmpty()) Surface(Modifier.padding(end = 12.dp),color = colors.surface,shape = RoundedCornerShape(7.dp,21.dp,21.dp,21.dp)) {
+                        Column(Modifier.padding(horizontal = 16.dp,vertical = 12.dp),verticalArrangement = Arrangement.spacedBy(6.dp)) {
+                            Row(verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                                Glyph(MealGlyph.Magic,colors.primary)
+                                Text("饮食助手",style = MaterialTheme.typography.labelLarge,color = colors.primary)
+                            }
+                            RichMarkdownText(text)
+                        }
+                    }
                     if (latest) {
                         var index by remember(session.chat.id,i) { mutableIntStateOf(0) }
                         if (candidates.size > 1) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -182,6 +238,12 @@ fun AssistantScreen(model: DayModel,state: AppUiState,camera: () -> Unit,setting
                             }
                         }
                         candidates.getOrNull(index)?.let { food -> key(session.chat.id,i,food) { Candidate(food,session,state,onLog,onLibrary) } }
+                        lines.mapNotNull { line -> line.trim().takeIf { it.startsWith("有氧 ") }?.let { CardioEntry.calculate(it.removePrefix("有氧 ")) } }.distinctBy { it.kind to it.kcal }.forEach { entry ->
+                            var review by remember(session.chat.id,i,entry.kind,entry.kcal) { mutableStateOf(false) }
+                            var saved by remember(session.chat.id,i,entry.kind,entry.kcal) { mutableStateOf(false) }
+                            FilledTonalButton({ review = true },enabled = !saved) { Text(if (saved) "已记入 ${entry.kind}" else "核对 ${entry.kind} · +${entry.kcal} kcal") }
+                            if (review) CardioSheet(day,{ old,next,finish -> model.commitDay(day.date,{ it.replaceCardio(old,next) }) { saved = true; finish() } },null,entry) { review = false }
+                        }
                         ProposalCard(turn.text,model,state,::done)
                     }
                 }
@@ -202,25 +264,32 @@ fun AssistantScreen(model: DayModel,state: AppUiState,camera: () -> Unit,setting
                 Text(session.draft.ifBlank { "正在分析照片…" },style = MaterialTheme.typography.bodyMedium)
                 LinearProgressIndicator(Modifier.fillMaxWidth())
             }
-            if (session.error.isNotEmpty()) Text(session.error,color = colors.error)
+            if (session.error.isNotEmpty()) Surface(color = colors.errorContainer,shape = MaterialTheme.shapes.medium) { Text(session.error,Modifier.padding(14.dp),style = MaterialTheme.typography.bodyMedium) }
             Spacer(Modifier.height(4.dp))
         }
-        Surface(shape = RoundedCornerShape(24.dp),modifier = Modifier.padding(bottom = 12.dp),tonalElevation = 2.dp) {
-            Column(Modifier.padding(horizontal = 12.dp,vertical = 6.dp)) {
+        Surface(shape = RoundedCornerShape(26.dp),modifier = Modifier.padding(top = 8.dp,bottom = 12.dp),color = colors.surface,
+            border = BorderStroke(if (composing) 1.5.dp else 1.dp,rim),shadowElevation = 2.dp) {
+            Column(Modifier.padding(horizontal = 9.dp,vertical = 5.dp)) {
                 if (session.loading > 0) LinearProgressIndicator()
                 Photos(session.photos) { if (!session.busy) { session.photos -= it; context.photoDraft(it).delete() } }
-                if (session.refs.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState())) {
-                    session.refs.forEach { ref -> InputChip(true,{ session.refs -= ref },{ Text("${ref.label} ×") }) }
+                if (session.refs.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    session.refs.forEach { ref -> InputChip(true,{ session.refs -= ref },{ Text("${ref.label.take(20)} ×") },enabled = !session.busy) }
                 }
                 TextField(session.draft,{ if (it.endsWith("@") && it.length > session.draft.length) choose = true else session.draft = it },
                     placeholder = { Text(if (session.photos.isEmpty()) "问问饮食，或用 @ 引用资料" else "补充份量或剩菜情况…") },
-                    enabled = !session.busy,modifier = Modifier.fillMaxWidth(), maxLines = 4,
-                    colors = TextFieldDefaults.colors(focusedIndicatorColor = colors.surfaceVariant,unfocusedIndicatorColor = colors.surfaceVariant))
+                    enabled = !session.busy,modifier = Modifier.fillMaxWidth().onFocusChanged { composing = it.isFocused }, maxLines = 4,
+                    shape = MaterialTheme.shapes.large,
+                    colors = TextFieldDefaults.colors(focusedContainerColor = Color.Transparent,unfocusedContainerColor = Color.Transparent,
+                        disabledContainerColor = Color.Transparent,focusedIndicatorColor = Color.Transparent,
+                        unfocusedIndicatorColor = Color.Transparent,disabledIndicatorColor = Color.Transparent,
+                        focusedPlaceholderColor = colors.onSurfaceVariant,unfocusedPlaceholderColor = colors.onSurfaceVariant))
+                CompositionLocalProvider(LocalContentColor provides colors.secondary) {
                 Row(verticalAlignment = Alignment.CenterVertically) {
                     IconButton(camera,enabled = session.canAddPhoto,modifier = Modifier.semantics { contentDescription = "拍照" }) { Glyph(MealGlyph.Camera) }
                     IconButton({ picker.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly)) },enabled = session.canAddPhoto,
                         modifier = Modifier.semantics { contentDescription = "相册" }) { Glyph(MealGlyph.Image) }
-                    TextButton({ choose = true },enabled = !session.busy,contentPadding = PaddingValues(2.dp)) { ActionLabel(MealGlyph.Link,"引用") }
+                    IconButton({ filePicker.launch(arrayOf("text/*","application/markdown")) },enabled = !session.busy,modifier = Modifier.semantics { contentDescription = "文件" }) { Glyph(MealGlyph.File) }
+                    IconButton({ choose = true },enabled = !session.busy,modifier = Modifier.semantics { contentDescription = "引用资料" }) { Glyph(MealGlyph.Link) }
                     Spacer(Modifier.weight(1f))
                     if (session.busy) TextButton({ session.job?.cancel() }) { Text("停止") }
                     else FilledIconButton({
@@ -246,11 +315,14 @@ fun AssistantScreen(model: DayModel,state: AppUiState,camera: () -> Unit,setting
                                 session.draft = ""
                             }.onFailure { session.error = "记忆未保存，请重试" }
                         } else session.send()
-                    },enabled = session.loading == 0 && (session.photos.isNotEmpty() || session.draft.isNotBlank())) { Icon(Icons.AutoMirrored.Filled.Send,"发送") }
+                    },enabled = session.loading == 0 && (session.photos.isNotEmpty() || session.draft.isNotBlank()),
+                        colors = IconButtonDefaults.filledIconButtonColors(containerColor = colors.primary,contentColor = colors.onPrimary,
+                            disabledContainerColor = colors.surfaceContainerHigh,disabledContentColor = colors.outline)) { Icon(Icons.AutoMirrored.Filled.Send,"发送") }
+                }
                 }
             }
         }
     }
     if (history) ChatHistory(session) { history = false }
-    if (choose) ReferenceChooser(model,state,{ filePicker.launch(arrayOf("text/*")) }) { choose = false }
+    if (choose) ReferenceChooser(model,state) { choose = false }
 }

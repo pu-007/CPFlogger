@@ -15,6 +15,7 @@ import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
+import androidx.compose.ui.graphics.Brush
 import androidx.compose.ui.graphics.PathEffect
 import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.foundation.gestures.detectTapGestures
@@ -65,6 +66,8 @@ private fun EnergyValue(label: String, value: BigDecimal, color: Color, modifier
 @Composable
 fun DaySummaryCard(
     day: Day,
+    onCardio: (CardioEntry?, CardioEntry?, () -> Unit) -> Unit,
+    askCardio: (() -> Unit)?, analyze: (() -> Unit)?,
     hasLifting: Boolean,
     onEditTargetClick: () -> Unit,
     onSwitchDayType: (DayType) -> Unit,
@@ -110,12 +113,12 @@ fun DaySummaryCard(
             }
             EnergyStrip(day.total,target)
             if (day.meals.isNotEmpty() && day.energyEstimate != null) {
-                val balance = day.energyEstimate.maintenanceFor(day.dayType) - day.total.kcal
+                val balance = requireNotNull(day.actualBurn) - day.total.kcal
                 Surface(color = scheme.primaryContainer, shape = RoundedCornerShape(12.dp)) {
                     FlowRow(Modifier.fillMaxWidth().padding(horizontal = 12.dp, vertical = 10.dp),
                         horizontalArrangement = Arrangement.SpaceBetween, verticalArrangement = Arrangement.spacedBy(4.dp)) {
                         Text("按已记 ${day.meals.size} 餐估算", style = MaterialTheme.typography.bodyLarge)
-                        Text("${balance.balanceLabel()} ${balance.abs().display(0)} kcal", style = MaterialTheme.typography.titleMedium)
+                        Text("实际${balance.balanceLabel()} ${balance.abs().display(0)} kcal", style = MaterialTheme.typography.titleMedium)
                     }
                 }
             }
@@ -138,7 +141,7 @@ fun DaySummaryCard(
                     }
                 }
             }
-            if (target != null || day.meals.isNotEmpty() || day.energyEstimate != null) BoxWithConstraints(Modifier.fillMaxWidth()) {
+            BoxWithConstraints(Modifier.fillMaxWidth()) {
                 val compact = maxWidth < 320.dp * LocalDensity.current.fontScale
                 val currentType = day.dayType ?: if (hasLifting) DayType.REST else DayType.NO_LIFT_DAILY
                 Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.SpaceBetween) {
@@ -150,13 +153,16 @@ fun DaySummaryCard(
                     TextButton(onClick = onEditTargetClick,contentPadding = PaddingValues(3.dp)) { ActionLabel(MealGlyph.Goal,if (compact) "目标" else "调整目标") }
                     TextButton(onClick = { expanded = !expanded },contentPadding = PaddingValues(3.dp)) {
                         ActionLabel(MealGlyph.Chart,if (expanded) "收起" else if (compact) "详情" else "营养详情")
+                        if (!expanded && day.needsAttention) Box(Modifier.size(7.dp).background(ext.fat,CircleShape))
                     }
                 }
             }
             if (expanded) {
                 HorizontalDivider(color = scheme.outlineVariant)
-                EnergyDetails(day, showBalance = false)
-                if (day.dailyScores.isNotEmpty()) ScoreRow(day.dailyScores, showNumber = false)
+                NutritionDashboard(day,analyze)
+                var exercise by remember { mutableStateOf(false) }
+                BurnPanel(day) { exercise = true }
+                if (exercise) CardioSheet(day,onCardio,askCardio) { exercise = false }
                 HorizontalDivider(color = scheme.outlineVariant)
                 FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     TextButton(onClick = onFactorClick) { Text("新餐 ×${day.factor.display(2)}") }
@@ -171,7 +177,7 @@ fun DaySummaryCard(
 @Composable
 internal fun EnergyDetails(day: Day, showBalance: Boolean = true) {
     val estimate = day.energyEstimate ?: return
-    val maintenance = estimate.maintenanceFor(day.dayType)
+    val maintenance = day.actualBurn ?: return
     val scheme = MaterialTheme.colorScheme
     Surface(color = scheme.surfaceContainerLow, shape = RoundedCornerShape(14.dp), modifier = Modifier.fillMaxWidth()) {
         Column(Modifier.padding(14.dp), verticalArrangement = Arrangement.spacedBy(8.dp)) {
@@ -185,7 +191,7 @@ internal fun EnergyDetails(day: Day, showBalance: Boolean = true) {
                 Text("活动等 ${activity.display(0)}", style = MaterialTheme.typography.bodyLarge)
             }
             day.target?.let { target ->
-                val planned = maintenance - target.kcal
+                val planned = estimate.maintenanceFor(day.dayType) - target.kcal
                 val difference = if (showBalance) "${planned.abs().display(0)} kcal · " else ""
                 Text("${target.mode.badge} · 计划${planned.balanceLabel()} $difference${percent(planned.abs(), maintenance)}",
                     style = MaterialTheme.typography.bodyLarge, color = scheme.tertiary)
@@ -195,6 +201,22 @@ internal fun EnergyDetails(day: Day, showBalance: Boolean = true) {
                 Text("按已记 ${day.meals.size} 餐估算 · ${difference.balanceLabel()} ${difference.abs().display(0)} kcal",
                     style = MaterialTheme.typography.titleMedium, color = scheme.primary)
             }
+        }
+    }
+}
+
+@Composable
+fun CardioReviewButton(label: String, onClick: () -> Unit) {
+    val scheme = MaterialTheme.colorScheme
+    Surface(onClick = onClick,shape = RoundedCornerShape(18.dp),color = scheme.primaryContainer) {
+        Row(Modifier.fillMaxWidth().background(Brush.horizontalGradient(listOf(scheme.primaryContainer,scheme.secondaryContainer)))
+            .heightIn(min = 52.dp).padding(horizontal = 14.dp,vertical = 8.dp),
+            verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(10.dp)) {
+            Box(Modifier.size(32.dp).background(scheme.primary,CircleShape),contentAlignment = Alignment.Center) {
+                Glyph(MealGlyph.Pulse,scheme.onPrimary)
+            }
+            Text(label,Modifier.weight(1f),style = MaterialTheme.typography.titleSmall)
+            Text("›",style = MaterialTheme.typography.titleLarge,color = scheme.primary)
         }
     }
 }
@@ -416,6 +438,7 @@ fun DualAddBottomBar(
     if (imeBottom > 40.dp) return
     val configuration = androidx.compose.ui.platform.LocalConfiguration.current
     val compact = configuration.screenWidthDp < 350 * configuration.fontScale
+    val accents = LocalCpfColors.current
 
     Box(
         modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)
@@ -428,10 +451,13 @@ fun DualAddBottomBar(
                 ActionLabel(if (ai) MealGlyph.Camera else MealGlyph.Paste,when { compact && ai -> "拍照"; compact -> "粘贴"; ai -> "拍照记录"; else -> "智能粘贴" })
             }
             FilledTonalButton(onClick = onManualInput, enabled = enabled, shape = RoundedCornerShape(14.dp),
+                colors = ButtonDefaults.filledTonalButtonColors(containerColor = accents.proteinLight,contentColor = accents.proteinDeep),
                 contentPadding = PaddingValues(8.dp), modifier = Modifier.weight(1f).heightIn(min = 50.dp)) {
                 ActionLabel(MealGlyph.Edit,when { compact && ai -> "文字"; compact -> "手填"; ai -> "文字记录"; else -> "手动输入" })
             }
-            FilledTonalIconButton(onClick = onLibrary,enabled = enabled, modifier = Modifier.size(50.dp).semantics { contentDescription = "饮食库" }) {
+            FilledTonalIconButton(onClick = onLibrary,enabled = enabled,
+                colors = IconButtonDefaults.filledTonalIconButtonColors(containerColor = accents.fatLight,contentColor = accents.fatDeep),
+                modifier = Modifier.size(50.dp).semantics { contentDescription = "饮食库" }) {
                 Glyph(MealGlyph.Bowl)
             }
         }
