@@ -69,6 +69,7 @@ data class SetupDraft(
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun QuickSetupBottomSheet(
+    onAI: () -> Unit,
     existingPlan: PlanEntry?,
     draft: SetupDraft,
     onDraftChange: (SetupDraft) -> Unit,
@@ -131,6 +132,7 @@ fun QuickSetupBottomSheet(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text("设置每日目标", style = MaterialTheme.typography.titleLarge)
+                TextButton(onAI) { Text("✨ 连接你的 AI · 可选 ›") }
                 MeasurementFields(heightText, weightText,
                     { onDraftChange(draft.copy(heightText = it)) }, { onDraftChange(draft.copy(weightText = it)) })
                 FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -280,6 +282,7 @@ fun QuickSetupBottomSheet(
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun MealInputBottomSheet(
+    estimate: ((String, LocalTime, BigDecimal) -> Unit)? = null,
     day: Day,
     initialText: String,
     editingMeal: Meal?,
@@ -337,7 +340,7 @@ fun MealInputBottomSheet(
             }
             OutlinedTextField(
                 value = text, onValueChange = { text = it },
-                label = { Text("碳水 / 蛋白质 / 脂肪（克）") },
+                label = { Text(if (estimate != null) "描述这顿饭，或输入三项克数" else "碳水 / 蛋白质 / 脂肪（克）") },
                 placeholder = { Text("60/30/10 #牛肉饭") },
                 shape = RoundedCornerShape(14.dp), minLines = 2, maxLines = 6,
                 modifier = Modifier.fillMaxWidth(),
@@ -364,7 +367,9 @@ fun MealInputBottomSheet(
                 }
             }
             when {
-                text.isBlank() -> TextButton(onClick = onCopyPrompt) { Text("复制 AI 估餐提示词") }
+                text.isBlank() && estimate != null -> Text("例如，两个鸡蛋、一杯牛奶和一根香蕉")
+                text.isBlank() && editingMeal == null -> TextButton(onClick = onCopyPrompt) { Text("复制 AI 估餐提示词") }
+                diagnosis is ParseMealResult.NeedsCorrection && estimate != null && !isMealPrompt(text,aiPrompt) && diagnosis.reason != CorrectionReason.INVALID_SCORE -> Button({ estimate(text,selectedTime,requireNotNull(effectiveFactor)) },Modifier.fillMaxWidth(),enabled = effectiveFactor != null) { Text("✨ 估算并预览") }
                 diagnosis is ParseMealResult.NeedsCorrection -> Text(diagnosis.message,
                     style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.tertiary)
                 effectiveFactor == null -> Text("系数要大于 0", color = MaterialTheme.colorScheme.error)
@@ -382,19 +387,26 @@ fun MealInputBottomSheet(
                                 }
                             }
                             if (diagnosis.extras.scores.isNotEmpty()) ScoreRow(diagnosis.extras.scores)
+                            com.cpflogger.app.ui.components.SourcePanel(diagnosis.extras.sources)
                             diagnosis.extras.vitaminHints?.takeIf { it.isNotEmpty() }?.let { VitaminHintRow(it) }
                         }
                     }
                 }
             }
 
+            if (editingMeal?.libraryId != null) {
+                Text("改菜名或营养会解除关联，不影响其他餐。")
+                TextButton({ onSave(editingMeal.editContent(editingMeal.content())) }) { Text("只解除这餐的关联") }
+            }
             val canSave = diagnosis is ParseMealResult.Success && effectiveFactor != null
-            Button(
+            if (canSave || estimate == null) Button(
                 enabled = canSave,
                 onClick = {
                     val ok = diagnosis as ParseMealResult.Success
                     val meal = if (editingMeal != null) {
-                        editingMeal.copy(
+                        val content = Parsed(ok.raw,ok.note,ok.extras)
+                        val base = if (editingMeal.toEditableInput() == content.input()) editingMeal else editingMeal.editContent(content)
+                        base.copy(
                             raw = ok.raw,
                             note = ok.note,
                             time = selectedTime,
@@ -544,9 +556,10 @@ fun EditDayTargetSheet(
     var useFormulaSplit by rememberSaveable {
         mutableStateOf(day.target?.mode == TargetMode.FORMULA_RECOMMENDED && activePlan != null)
     }
-    var ratioC by rememberSaveable { mutableStateOf(day.target?.manualShares?.carbs?.display() ?: "5") }
-    var ratioP by rememberSaveable { mutableStateOf(day.target?.manualShares?.protein?.display() ?: "3") }
-    var ratioF by rememberSaveable { mutableStateOf(day.target?.manualShares?.fat?.display() ?: "2") }
+    val percentages = day.target?.let { shares(it.manualShares?.grams ?: it.quotas.energy) } ?: listOf(50,30,20)
+    var ratioC by rememberSaveable { mutableStateOf(percentages[0].toString()) }
+    var ratioP by rememberSaveable { mutableStateOf(percentages[1].toString()) }
+    var ratioF by rememberSaveable { mutableStateOf(percentages[2].toString()) }
 
     val kcal = decimal(kcalText)?.takeIf { it.signum() > 0 }
     val cVal = decimal(ratioC)
@@ -574,7 +587,7 @@ fun EditDayTargetSheet(
                     DayType.TRAINING -> trainT
                 }
             }
-        } else if (cVal != null && pVal != null && fVal != null && (cVal + pVal + fVal).signum() > 0) {
+        } else if (cVal != null && pVal != null && fVal != null && (cVal + pVal + fVal).compareTo(100.toBigDecimal()) == 0) {
             Result.success(Target.fromRatio(kcal, Macros(cVal, pVal, fVal), TargetMode.MANUAL_RATIO))
         } else null
     }
@@ -620,10 +633,10 @@ fun EditDayTargetSheet(
                     onClick = {
                         kcalText = recTarget.kcal.display(0)
                         useFormulaSplit = recTarget.mode == TargetMode.FORMULA_RECOMMENDED
-                        val shares = recTarget.manualShares?.grams ?: recTarget.quotas.energy
-                        ratioC = shares[0].stripTrailingZeros().toPlainString()
-                        ratioP = shares[1].stripTrailingZeros().toPlainString()
-                        ratioF = shares[2].stripTrailingZeros().toPlainString()
+                        val recommended = shares(recTarget.manualShares?.grams ?: recTarget.quotas.energy)
+                        ratioC = recommended[0].toString()
+                        ratioP = recommended[1].toString()
+                        ratioF = recommended[2].toString()
                     }
                 ) {
                     Text("↺ 恢复计划推荐值（${recTarget.kcal.display(0)} kcal）")
@@ -701,9 +714,9 @@ fun FirstPhaseCoefficientSheet(
     val factor = decimal(selectedText)?.takeIf { it.signum() > 0 }
 
     val presets = listOf(
-        Triple("1.20", "× 1.20 · 上调 %20", "想给外卖、食堂和家常炒菜拍照估算留点余量时可选"),
+        Triple("1.20", "× 1.20 · 上调 20%", "想给外卖、食堂和家常炒菜拍照估算留点余量时可选"),
         Triple("1.25", "× 1.25 · 对齐松松原表余量", "如果每餐都乘 1.25，全天目标完成度与把原预算乘 0.8 相同"),
-        Triple("1.10", "× 1.10 · 轻微上调 %10", "平时吃得比较干净、少油少酱汁"),
+        Triple("1.10", "× 1.10 · 轻微上调 10%", "平时吃得比较干净、少油少酱汁"),
         Triple("1.00", "× 1.00 · 不做修正", "AI 估多少就记多少，完全按原值算"),
     )
 

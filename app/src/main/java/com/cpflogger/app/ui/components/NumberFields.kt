@@ -50,9 +50,11 @@ fun RatioFields(c: String, p: String, f: String, onC: (String) -> Unit, onP: (St
         val three = maxWidth >= 270.dp * LocalDensity.current.fontScale
         val field = Modifier.width(if (three) (maxWidth - 21.dp) / 3 else maxWidth)
         FlowRow(horizontalArrangement = Arrangement.spacedBy(10.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
-            NumberField(c, onC, "碳水比", field)
-            NumberField(p, onP, "蛋白比", field)
-            NumberField(f, onF, "脂肪比", field)
+            NumberField(c, onC, "碳水 %", field)
+            NumberField(p, onP, "蛋白 %", field)
+            NumberField(f, onF, "脂肪 %", field)
         }
     }
+    val total = listOf(c,p,f).mapNotNull { it.toBigDecimalOrNull() }.sumOf { it }
+    if (total.compareTo(100.toBigDecimal()) != 0) Text("三项合计应为 100%")
 }

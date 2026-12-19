@@ -5,6 +5,7 @@ import android.net.Uri
 import androidx.lifecycle.AndroidViewModel
 import androidx.lifecycle.viewModelScope
 import com.cpflogger.app.data.*
+import com.cpflogger.app.ai.*
 import com.cpflogger.app.domain.*
 import com.cpflogger.app.domain.Target
 import com.cpflogger.app.system.ReminderScheduler
@@ -19,6 +20,7 @@ import java.time.LocalDate
 
 enum class MainRoute {
     DAY,
+    CHAT,
     STATS,
     REFERENCE,
     SETTINGS,
@@ -37,6 +39,7 @@ data class AppUiState(
     val day: Day? = null,
     val sevenDayPoints: List<SparklinePoint> = emptyList(),
     val weeklyCardioReview: WeeklyCardioReview? = null,
+    val library: List<LibraryItem> = emptyList(),
     val summaries: List<DaySummary> = emptyList(),
     val plans: List<PlanEntry> = emptyList(),
     val measurements: List<MeasurementEntry> = emptyList(),
@@ -70,10 +73,12 @@ data class AppUiState(
 }
 
 class DayModel(private val app: Application) : AndroidViewModel(app) {
-    private val journal = Journal(app.filesDir)
-    private val referenceRepo = ReferenceRepository(app, journal)
+    internal val journal = Journal(app.filesDir)
+    internal val referenceRepo = ReferenceRepository(app, journal)
 
-    private val _state = MutableStateFlow(AppUiState())
+    val assistant = com.cpflogger.app.ai.AssistantSession(app,this,viewModelScope)
+    private val _state = MutableStateFlow(AppUiState(route = if (assistant.options.enabled && (assistant.options.start == "AI 助手" ||
+        assistant.options.start == "上次页面" && assistant.store.lastChat)) MainRoute.CHAT else MainRoute.DAY))
     val state = _state.asStateFlow()
 
     init {
@@ -81,6 +86,7 @@ class DayModel(private val app: Application) : AndroidViewModel(app) {
     }
 
     fun navigate(route: MainRoute) {
+        if (route == MainRoute.CHAT || route == MainRoute.DAY) assistant.store.lastChat = route == MainRoute.CHAT
         val cur = _state.value
         _state.value = cur.copy(
             route = route,
@@ -91,9 +97,9 @@ class DayModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun openDate(date: LocalDate, switchToDayRoute: Boolean = true) {
+    fun openDate(date: LocalDate, switchToDayRoute: Boolean = true, done: () -> Unit = {}) {
         viewModelScope.launch {
-            runIo(isWrite = false) {
+            val ok = runIo(isWrite = false) {
                 val loadedDay = journal.load(date)
                 val allSummaries = journal.listDaySummaries()
                 val plans = journal.loadPlans()
@@ -103,6 +109,7 @@ class DayModel(private val app: Application) : AndroidViewModel(app) {
                     route = if (switchToDayRoute) MainRoute.DAY else _state.value.route,
                     selectedDate = date,
                     day = loadedDay,
+                    library = journal.library(),
                     summaries = allSummaries,
                     plans = plans,
                     measurements = measurements,
@@ -111,6 +118,10 @@ class DayModel(private val app: Application) : AndroidViewModel(app) {
                     pendingWeightSuggestion = null,
                     error = "",
                 )
+            }
+            if (ok) {
+                if (switchToDayRoute) assistant.store.lastChat = false
+                done()
             }
         }
     }
@@ -130,6 +141,7 @@ class DayModel(private val app: Application) : AndroidViewModel(app) {
                 _state.value = _state.value.copy(
                     selectedDate = date,
                     day = loadedDay,
+                    library = journal.library(),
                     summaries = allSummaries,
                     plans = plans,
                     measurements = measurements,
@@ -179,17 +191,38 @@ class DayModel(private val app: Application) : AndroidViewModel(app) {
     fun commitDay(
         date: LocalDate = _state.value.selectedDate,
         change: (Day) -> Day,
+        draftPhotos: List<java.util.UUID> = emptyList(),
         done: (Day) -> Unit = {},
     ) {
         viewModelScope.launch {
             var saved: Day? = null
             val ok = runIo(isWrite = true) {
-                val next = journal.update(date, change)
+                val next = journal.update(date, draftPhotos.associateWith { app.photoDraft(it) }, change)
                 saved = next
                 reloadAfterWrite(date, next)
             }
             val s = saved
             if (ok && s != null) done(s)
+        }
+    }
+
+    fun applyChanges(changes: List<Proposal.Change>, done: () -> Unit) {
+        viewModelScope.launch {
+            if (runIo(true) {
+                journal.applyChanges(changes)
+                val date = _state.value.selectedDate
+                reloadAfterWrite(date, journal.load(date))
+            }) done()
+        }
+    }
+
+    fun changeLibrary(old: LibraryItem?, next: LibraryItem?, origin: Pair<LocalDate, Meal>? = null, done: () -> Unit = {}) {
+        viewModelScope.launch {
+            if (runIo(true) {
+                journal.changeLibrary(old, next, origin)
+                val date = _state.value.selectedDate
+                reloadAfterWrite(date, journal.load(date))
+            }) done()
         }
     }
 
@@ -417,12 +450,12 @@ class DayModel(private val app: Application) : AndroidViewModel(app) {
 
     fun exportToFolder(uri: Uri, onFinished: (String) -> Unit) {
         viewModelScope.launch {
-            var count = 0
+            var result = ""
             val ok = runIo(isWrite = false) {
-                val files = journal.exportAllMarkdownFiles()
-                count = SafBackupHelper.exportToTree(app, uri, files)
+                val files = journal.exportAllMarkdownFiles().filterKeys { assistant.options.backupChats || !it.startsWith("conversations/") }
+                result = SafBackupHelper.exportToTree(app, uri, files, assistant.options.backupPhotos)
             }
-            if (ok) onFinished("导出完成！共保存 $count 份 Markdown 文件到 CPFlogger-Backup 文件夹。")
+            if (ok) onFinished(result)
         }
     }
 
@@ -430,8 +463,7 @@ class DayModel(private val app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             var summary: ImportSummary? = null
             val ok = runIo(isWrite = true) {
-                val map = SafBackupHelper.readMarkdownTree(app, uri)
-                val imported = journal.importMarkdownMap(map)
+                val imported = SafBackupHelper.importTree(app, uri, journal)
                 summary = imported
                 val openDate = _state.value.selectedDate
                 val day = journal.load(openDate)
@@ -486,6 +518,7 @@ class DayModel(private val app: Application) : AndroidViewModel(app) {
             selectedDate = date,
             day = updatedDay,
             pendingWeightSuggestion = suggestion,
+            library = journal.library(),
             summaries = summaries,
             plans = plans,
             measurements = measurements,

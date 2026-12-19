@@ -21,6 +21,7 @@ android {
     }
     sourceSets {
         getByName("main").assets.directories.add("../reference")
+        getByName("main").assets.directories.add("../skills/builtin")
     }
     androidResources {
         ignoreAssetsPatterns += listOf("!好人松松-src", "!*.mp4", "!*.xlsx", "!*.srt", "!*Zone.Identifier*")
@@ -30,6 +31,9 @@ android {
 }
 
 dependencies {
+    implementation("ai.koog:prompt-executor-openai-client:1.4.0")
+    implementation("ai.koog:http-client-ktor:1.4.0")
+    implementation("io.ktor:ktor-client-okhttp:3.3.3")
     implementation("androidx.activity:activity-compose:1.13.0")
     implementation("androidx.compose.material3:material3:1.4.0")
     implementation("androidx.compose.material:material-icons-core:1.7.8")

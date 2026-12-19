@@ -36,7 +36,7 @@ internal fun EnergyRing(eaten: BigDecimal, target: BigDecimal) {
 }
 
 @Composable
-private fun EnergyShareBar(macros: Macros) {
+internal fun EnergyShareBar(macros: Macros) {
     if (macros.kcal.signum() == 0) return
     val ext = LocalCpfColors.current
     val colors = listOf(ext.carbs, ext.protein, ext.fat)
@@ -90,7 +90,7 @@ internal fun MacroBreakdown(macros: Macros) {
         val vertical = maxWidth < 238.dp * LocalDensity.current.fontScale
         @Composable fun Nutrient(index: Int) {
             val grams = "${macros.grams[index].display()} g"
-            val percent = percent(macros.energy[index], macros.kcal)
+            val percent = shares(macros.energy).getOrNull(index)?.let { "$it%" } ?: "—"
             if (vertical) {
                 FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                     Text(NUTRIENT_LABELS[index], color = inks[index])

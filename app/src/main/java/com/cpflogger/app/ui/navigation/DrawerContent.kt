@@ -38,6 +38,7 @@ fun CpfDrawerContent(
     onSelectSettings: () -> Unit,
     onSelectHistoryDate: (LocalDate) -> Unit,
     onCopyPrompt: () -> Unit,
+    ai: Boolean,
 ) {
     var searchHistoryQuery by rememberSaveable { mutableStateOf("") }
     var collapsedGroups by rememberSaveable { mutableStateOf(setOf<String>()) }
@@ -262,7 +263,7 @@ fun CpfDrawerContent(
                     onClick = onCopyPrompt,
                     shape = CircleShape,
                 ) {
-                    Text("📋 提示词")
+                    Text(if (ai) "✨ 助手" else "📋 提示词")
                 }
             }
         }

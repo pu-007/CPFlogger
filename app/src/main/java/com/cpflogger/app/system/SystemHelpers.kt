@@ -11,7 +11,14 @@ import androidx.documentfile.provider.DocumentFile
 import androidx.work.*
 import com.cpflogger.app.MainActivity
 import com.cpflogger.app.R
+import com.cpflogger.app.data.DayMarkdown
+import com.cpflogger.app.data.ImportSummary
+import com.cpflogger.app.data.Journal
+import com.cpflogger.app.attachment
 import com.cpflogger.app.domain.UserPreferences
+import android.graphics.BitmapFactory
+import java.io.File
+import java.util.UUID
 import java.time.DayOfWeek
 import java.time.Duration
 import java.time.ZonedDateTime
@@ -20,11 +27,11 @@ import java.util.concurrent.TimeUnit
 
 object SafBackupHelper {
 
-    fun exportToTree(context: Context, treeUri: Uri, files: Map<String, String>): Int {
+    fun exportToTree(context: Context, treeUri: Uri, files: Map<String, String>, includePhotos: Boolean): String {
         val rootDir = DocumentFile.fromTreeUri(context, treeUri)
             ?: throw IllegalStateException("无法打开所选文件夹")
-        val exportRoot = rootDir.findFile("CPFlogger-Backup")?.takeIf { it.isDirectory }
-            ?: rootDir.createDirectory("CPFlogger-Backup")
+        val folder = if (rootDir.findFile("CPFlogger-Backup") == null) "CPFlogger-Backup" else "CPFlogger-Backup-${System.currentTimeMillis()}"
+        val exportRoot = rootDir.createDirectory(folder)
             ?: throw IllegalStateException("无法创建导出目录")
 
         var count = 0
@@ -47,31 +54,85 @@ object SafBackupHelper {
             }
             count++
         }
-        return count
+        var pictures = 0
+        if (includePhotos) {
+            val ids = files.filterKeys { it.startsWith("journal/") && ".conflict" !in it }.values
+                .flatMap { DayMarkdown.decode(it).meals }.flatMap { it.photos }.distinct()
+            val dir = exportRoot.createDirectory("attachments") ?: error("无法创建餐照目录")
+            for (id in ids) {
+                val source = context.attachment(id)
+                if (!source.isFile) continue
+                val doc = dir.createFile("image/jpeg","$id.jpg") ?: error("无法创建餐照")
+                requireNotNull(context.contentResolver.openOutputStream(doc.uri,"wt")).use { out ->
+                    source.inputStream().use { it.copyTo(out) }
+                }
+                pictures++
+            }
+        }
+        return "已导出 $count 份文档和 $pictures 张餐照到 ${exportRoot.name}"
     }
 
-    fun readMarkdownTree(context: Context, treeUri: Uri): Map<String, String> {
+    fun importTree(context: Context, treeUri: Uri, journal: Journal): ImportSummary {
         val rootDir = DocumentFile.fromTreeUri(context, treeUri)
             ?: throw IllegalStateException("无法读取所选文件夹")
-        val actualRoot = rootDir.findFile("CPFlogger-Backup")?.takeIf { it.isDirectory } ?: rootDir
+        val actualRoot = rootDir.listFiles().filter { it.isDirectory && it.name?.matches(Regex("CPFlogger-Backup(-[0-9]+)?")) == true }
+            .maxByOrNull { it.name.orEmpty() } ?: rootDir
         val map = linkedMapOf<String, String>()
+        val photos = mutableMapOf<UUID, File>()
+        val tempDir = File(context.cacheDir,"restore-${UUID.randomUUID()}")
+        var remaining = 32 * 1024 * 1024
 
         fun walk(dir: DocumentFile, prefix: String) {
+            require(prefix.count { it == '/' } < 12)
             for (child in dir.listFiles()) {
                 val name = child.name ?: continue
+                require('/' !in name && name !in listOf(".","..") && name.none(Char::isISOControl))
                 val nextPath = if (prefix.isEmpty()) name else "$prefix/$name"
                 if (child.isDirectory) {
                     walk(child, nextPath)
+                } else if (prefix == "attachments" && name.endsWith(".jpg")) {
+                    val id = runCatching { UUID.fromString(name.removeSuffix(".jpg")) }.getOrNull() ?: continue
+                    if (name != "$id.jpg") continue
+                    tempDir.mkdirs()
+                    val file = File(tempDir,name)
+                    requireNotNull(context.contentResolver.openInputStream(child.uri)).use { input ->
+                        file.outputStream().use { out ->
+                            val buffer = ByteArray(8192)
+                            var size = 0
+                            while (true) {
+                                val read = input.read(buffer)
+                                if (read < 0) break
+                                size += read
+                                require(size <= 4_194_304)
+                                out.write(buffer,0,read)
+                            }
+                        }
+                    }
+                    val bounds = BitmapFactory.Options().apply { inJustDecodeBounds = true }
+                    BitmapFactory.decodeFile(file.path,bounds)
+                    require(bounds.outMimeType == "image/jpeg" && bounds.outWidth in 1..1440 && bounds.outHeight in 1..1440)
+                    photos[id] = file
                 } else if (name.endsWith(".md", ignoreCase = true)) {
-                    requireNotNull(context.contentResolver.openInputStream(child.uri)) { "无法读取 $nextPath" }.bufferedReader(Charsets.UTF_8).use {
-                        map[nextPath] = it.readText()
+                    requireNotNull(context.contentResolver.openInputStream(child.uri)).bufferedReader().use { input ->
+                        map[nextPath] = buildString {
+                            val buffer = CharArray(8192)
+                            while (true) {
+                                val read = input.read(buffer)
+                                if (read < 0) break
+                                remaining -= read
+                                require(remaining >= 0)
+                                append(buffer,0,read)
+                            }
+                        }
                     }
                 }
             }
         }
 
-        walk(actualRoot, "")
-        return map
+        return try {
+            walk(actualRoot, "")
+            journal.importMarkdownMap(map,photos)
+        } finally { tempDir.deleteRecursively() }
     }
 }
 

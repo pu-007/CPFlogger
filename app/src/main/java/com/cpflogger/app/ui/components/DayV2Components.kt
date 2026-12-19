@@ -19,6 +19,8 @@ import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.semantics.Role
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.platform.LocalDensity
 import androidx.compose.ui.text.font.FontWeight
@@ -132,52 +134,10 @@ fun ScoreRow(scores: Map<MealMetric, Int>, modifier: Modifier = Modifier, showNu
     FlowRow(modifier, horizontalArrangement = Arrangement.spacedBy(16.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
         MealMetric.entries.forEach { metric ->
             val score = scores[metric] ?: return@forEach
-            val value = if (showNumber) "$score 分" else ScoreBand.of(score).label
-            Text("${metric.label} $value", style = MaterialTheme.typography.bodyLarge,
+            val value = if (showNumber) "●".repeat(score) + "○".repeat(5-score) else ScoreBand.of(score).label
+            Text("${metric.label.removePrefix("膳食")} $value", style = MaterialTheme.typography.labelMedium,
                 color = MaterialTheme.colorScheme.onSurface)
         }
-    }
-}
-
-@OptIn(ExperimentalLayoutApi::class)
-@Composable
-private fun MealPortions(day: Day, meal: Meal) {
-    val scheme = MaterialTheme.colorScheme
-    val labels = listOf("热量") + NUTRIENT_LABELS
-    val amounts = listOf(meal.adjusted.kcal) + meal.adjusted.grams
-    val totals = listOf(day.total.kcal) + day.total.grams
-    val quotas = day.target?.let { listOf(it.kcal) + it.quota }
-    BoxWithConstraints(Modifier.fillMaxWidth()) {
-        val compact = maxWidth < 240.dp * LocalDensity.current.fontScale
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            if (!compact) {
-                PortionLine("本餐", "占已吃", "占配额", header = true)
-            }
-            labels.forEachIndexed { index, label ->
-                val eaten = percent(amounts[index], totals[index])
-                val quota = percent(amounts[index], quotas?.get(index))
-                if (compact) {
-                    Text(label, style = MaterialTheme.typography.labelLarge)
-                    FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                        Text("占已吃 $eaten", style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
-                        Text("占配额 $quota", style = MaterialTheme.typography.bodyMedium, color = scheme.onSurfaceVariant)
-                    }
-                } else {
-                    PortionLine(label, eaten, quota)
-                }
-            }
-        }
-    }
-}
-
-@Composable
-private fun PortionLine(label: String, eaten: String, quota: String, header: Boolean = false) {
-    val style = if (header) MaterialTheme.typography.titleSmall else MaterialTheme.typography.bodyLarge
-    val color = if (header) MaterialTheme.colorScheme.onSurfaceVariant else MaterialTheme.colorScheme.onSurface
-    Row(Modifier.fillMaxWidth()) {
-        Text(label, Modifier.weight(1f), style = style, color = color)
-        Text(eaten, Modifier.weight(1f), style = style, color = color, textAlign = TextAlign.End)
-        Text(quota, Modifier.weight(1f), style = style, color = color, textAlign = TextAlign.End)
     }
 }
 
@@ -216,6 +176,8 @@ fun MealEntryCard(
     onQuickEditName: () -> Unit,
     onToggleExactFactor: () -> Unit,
     onEditContent: () -> Unit,
+    onCopy: () -> Unit,
+    onLibrary: () -> Unit,
     onDelete: () -> Unit,
 ) {
     val scheme = MaterialTheme.colorScheme
@@ -229,11 +191,16 @@ fun MealEntryCard(
                 val separateEnergy = maxWidth < 316.dp * scale
                 Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
-                        horizontalArrangement = Arrangement.spacedBy(12.dp)) {
+                        horizontalArrangement = Arrangement.spacedBy(if (expanded) 6.dp else 12.dp)) {
                         MealTimeButton(meal.time, onQuickEditTime)
                         Text(meal.note.ifBlank { "未命名餐次" }, style = MaterialTheme.typography.titleMedium,
                             maxLines = if (expanded) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f))
+                        if (expanded) IconButton(onClick = onLibrary,modifier = Modifier.semantics {
+                            contentDescription = if (meal.libraryId == null) "加入饮食库" else "查看关联餐"
+                        }) {
+                            Text(if (meal.libraryId == null) "☆" else "★",style = MaterialTheme.typography.headlineSmall,color = scheme.primary)
+                        }
                         if (!separateEnergy) Text(energy, style = MaterialTheme.typography.titleMedium)
                         Text(if (expanded) "▴" else "▾", color = scheme.onSurfaceVariant)
                     }
@@ -250,26 +217,27 @@ fun MealEntryCard(
                         TextButton(onClick = onToggleExactFactor) { Text(if (exact) "用系数" else "按原值") }
                     }
                     TextButton(onClick = onEditContent) { Text("编辑") }
+                    TextButton(onClick = onCopy) { Text("复制") }
                     TextButton(onClick = onDelete, colors = ButtonDefaults.textButtonColors(contentColor = scheme.error)) {
                         Text("删除")
                     }
                 }
+                com.cpflogger.app.ai.Photos(meal.photos)
                 MealPortions(day, meal)
                 HorizontalDivider(color = scheme.outlineVariant)
                 FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    Text("供能比 ${meal.adjusted.ratio}", style = MaterialTheme.typography.titleSmall)
+                    Text("供能分布", style = MaterialTheme.typography.titleSmall)
                     Text(if (exact) "按原值" else "${meal.raw.kcal.display(0)} kcal × ${meal.factor.display(2)}",
                         style = MaterialTheme.typography.titleSmall)
                 }
+                EnergyStrip(meal.adjusted)
                 if (meal.extras.scores.isNotEmpty()) ScoreRow(meal.extras.scores)
                 val details = listOfNotNull(
                     meal.extras.fiberG?.let { "纤维 ${it.display()} g" },
                     meal.extras.oilG?.let { "烹调油 ${it.display()} g" },
                     meal.extras.aminoAcids.takeIf { it.isNotBlank() && it != "未知" }?.let { "蛋白来源 $it" },
                 )
-                if (details.isNotEmpty()) FlowRow(horizontalArrangement = Arrangement.spacedBy(14.dp)) {
-                    details.forEach { Text(it, style = MaterialTheme.typography.bodyLarge) }
-                }
+                SourcePanel(meal.extras.sources, extra = (details + meal.extras.ingredients).filter { it.isNotBlank() }.joinToString(" · "))
                 meal.extras.vitaminHints?.takeIf { it.isNotEmpty() }?.let { VitaminHintRow(it) }
             }
         }

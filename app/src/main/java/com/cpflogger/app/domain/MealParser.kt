@@ -41,7 +41,7 @@ private val DECIMAL_REGEX = Regex(NUMBER_TOKEN)
 private val CODE_FENCE_REGEX = Regex("```(?:[a-zA-Z0-9_-]+)?\\s*([\\s\\S]*?)```")
 
 private val EXTRA_KEY_REGEX = Regex(
-    "(?:^|[\\s,，;；/]+)(膳食纤维评分|纤维评分|盐评分|氨基酸评分|膳食纤维|纤维|fiber|fib|烹调油|用油|油|oil|食盐|盐|salt|钠|sodium|na|缺维|维生素关注|维生素|维|vitamins?|vit|氨基酸|氨|aa|amino)\\s*[:：=]\\s*",
+    "(?:^|[\\s,，;；/]+)(食材|维源|矿源|膳食纤维评分|纤维评分|盐评分|氨基酸评分|膳食纤维|纤维|fiber|fib|烹调油|用油|油|oil|食盐|盐|salt|钠|sodium|na|缺维|维生素关注|维生素|维|vitamins?|vit|氨基酸|氨|aa|amino)\\s*[:：=]\\s*",
     RegexOption.IGNORE_CASE,
 )
 
@@ -65,6 +65,8 @@ private fun readMealExtras(segment: String): MealExtras? {
     var oilG: BigDecimal? = null
     var saltG: BigDecimal? = null
     var sodiumMg: BigDecimal? = null
+    var ingredients = ""
+    val sources = mutableMapOf<String,Int>()
     var vitamins = ""
     var aminoAcids = ""
     var vitaminHints: Set<Vitamin>? = null
@@ -106,6 +108,10 @@ private fun readMealExtras(segment: String): MealExtras? {
         }
 
         when (key) {
+            "食材" -> ingredients = rawVal
+            "维源", "矿源" -> try {
+                sources += parseSources(rawVal, if (key == "维源") vitaminFoods.keys else mineralFoods.keys)
+            } catch (_: IllegalArgumentException) { return null }
             "膳食纤维", "纤维", "fiber", "fib" -> fiberG = numWithUnit()
             "烹调油", "用油", "油", "oil" -> oilG = numWithUnit()
             "食盐", "盐", "salt" -> saltG = numWithUnit(defaultMgToG = true)
@@ -131,11 +137,11 @@ private fun readMealExtras(segment: String): MealExtras? {
         sodiumMg = sodiumMg,
         vitamins = vitamins,
         aminoAcids = aminoAcids,
-        vitaminHints = vitaminHints,
+        vitaminHints = vitaminHints, ingredients = ingredients, sources = sources,
     )
 }
 
-fun parseMealExtras(segment: String): MealExtras = requireNotNull(readMealExtras(segment)) { "评分请填 0 到 5，缺维请用 A、B1、B12、C 等代号，无法判断填未知。" }
+fun parseMealExtras(segment: String): MealExtras = requireNotNull(readMealExtras(segment)) { "纤维、盐和氨基酸填 0–5 分。来源填 0–3 分，如 维源:B12:2 矿源:铁:1。" }
 
 private fun parseSingleMealLine(line: String): Parsed? {
     val trimmed = line.trim().removeSurrounding("`").trim()
@@ -186,7 +192,7 @@ fun diagnoseMealInput(input: String): ParseMealResult {
 
     val extrasPart = candidate.replace('｜', '|').substringAfter('|', "")
     if (readMealExtras(extrasPart) == null) {
-        return ParseMealResult.NeedsCorrection(input, CorrectionReason.INVALID_SCORE, "评分请填 0 到 5，缺维请用 A、B1、B12、C 等代号，无法判断填未知。")
+        return ParseMealResult.NeedsCorrection(input, CorrectionReason.INVALID_SCORE, "纤维、盐和氨基酸填 0–5 分。来源填 0–3 分，如 维源:B12:2 矿源:铁:1。")
     }
     if ("未知" in valuesPart) {
         val fields = valuesPart.split('/', '／')

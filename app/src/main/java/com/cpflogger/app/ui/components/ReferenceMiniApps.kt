@@ -135,10 +135,10 @@ private fun FoodWeightMiniApp(
             TextButton(onClick = {
                 val quota = if (preset.nutrient == "碳水") currentTarget.quotas.carbs else currentTarget.quotas.protein
                 targetNutrientText = (quota * fraction).setScale(0, HALF_UP).toPlainString()
-            }) { Text("代入当日${preset.nutrient}配额的 %${fraction.movePointRight(2).display(0)}") }
+            }) { Text("代入当日${preset.nutrient}配额的 ${fraction.movePointRight(2).display(0)}%") }
         }
         TextButton(onClick = { editRate = !editRate }) {
-            Text(if (editRate) "收起营养率" else "${preset.nutrient}率 %${rate?.display() ?: "—"} · 修改")
+            Text(if (editRate) "收起营养率" else "${preset.nutrient}率 ${rate?.display() ?: "—"}% · 修改")
         }
         if (editRate || rate == null) {
             CalculatorNumberField(rateText, { rateText = it }, "每 100 g 食物含${preset.nutrient}（g）",
@@ -247,7 +247,7 @@ private fun FruitSwapMiniApp(onOpenVideo: (String) -> Unit) {
         }
         CalculatorNumberField(fruitGramText, { fruitGramText = it }, "去皮去核后的果肉（g）", isError = fruitGramText.isNotBlank() && fruitGrams == null)
         TextButton(onClick = { editRate = !editRate }) {
-            Text(if (editRate) "收起营养率" else "碳水率 %${rate?.display() ?: "—"} · 修改")
+            Text(if (editRate) "收起营养率" else "碳水率 ${rate?.display() ?: "—"}% · 修改")
         }
         if (editRate || rate == null) {
             CalculatorNumberField(rateText, { rateText = it }, "每 100 g 果肉含碳水（g）", isError = rate == null,
@@ -383,8 +383,8 @@ fun MealSlotCardsDeck(
                                 val g = if (applyQuota && carbsQuota != null) (carbsQuota * pct).movePointLeft(2).setScale(0, HALF_UP) else null
                                 val riceG = g?.let { (it * BigDecimal("10")).divide(BigDecimal("3"), 0, HALF_UP) }
                                 NutrientSlotChip(
-                                    label = "碳水 %${pct.display()}",
-                                    detail = if (g != null) "${g}g（≈${riceG}g熟米饭）" else "占全天 %${pct.display()}",
+                                    label = "碳水 ${pct.display()}%",
+                                    detail = if (g != null) "${g}g（≈${riceG}g熟米饭）" else "占全天 ${pct.display()}%",
                                     fraction = (pct.toFloat() / 50f).coerceIn(0.1f, 1f),
                                     bgColor = ext.carbsLight,
                                     barColor = ext.carbs,
@@ -396,8 +396,8 @@ fun MealSlotCardsDeck(
                                 val g = if (applyQuota && proteinQuota != null) (proteinQuota * pct).movePointLeft(2).setScale(0, HALF_UP) else null
                                 val meatG = g?.let { (it * BigDecimal("4")).setScale(0, HALF_UP) }
                                 NutrientSlotChip(
-                                    label = "蛋白 %${pct.display()}",
-                                    detail = if (g != null) "${g}g（≈${meatG}g熟瘦肉）" else "占全天 %${pct.display()}",
+                                    label = "蛋白 ${pct.display()}%",
+                                    detail = if (g != null) "${g}g（≈${meatG}g熟瘦肉）" else "占全天 ${pct.display()}%",
                                     fraction = (pct.toFloat() / 40f).coerceIn(0.1f, 1f),
                                     bgColor = ext.proteinLight,
                                     barColor = ext.protein,

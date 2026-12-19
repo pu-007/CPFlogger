@@ -291,7 +291,7 @@ class JournalTest {
         assertEquals(3, stats.days)
         assertEquals(5, stats.meals)
         assertEquals("1050", stats.dailyMacros.kcal.display(0))
-        assertEquals("%50", stats.targetCompletion)
+        assertEquals("50%", stats.targetCompletion)
         assertEquals(2, stats.estimateDays)
         assertEquals("200", stats.averageDeficit!!.display(0))
         assertEquals(1, stats.planDays)
@@ -359,22 +359,22 @@ class JournalTest {
 
         val restored = Journal(folder.root).load(date)
         assertEquals("1080", restored.total.kcal.display(0))
-        assertEquals("%54", percent(restored.total.kcal, restored.target?.kcal))
-        assertEquals("15:8:7", restored.total.ratio)
-        assertEquals("8:4:3", lunch.adjusted.ratio)
-        assertEquals("占已吃 %50 · 占配额 %27", restored.portions(lunch))
+        assertEquals("54%", percent(restored.total.kcal, restored.target?.kcal))
+        assertEquals("50% / 27% / 23%", restored.total.ratio)
+        assertEquals("53% / 27% / 20%", lunch.adjusted.ratio)
+        assertEquals("占配额 27%", restored.portions(lunch))
         assertEquals(
             listOf(
-                "碳水 72 g · 占已吃 %53.3 · 占配额 %28.8",
-                "蛋白质 36 g · 占已吃 %50 · 占配额 %24",
-                "脂肪 12 g · 占已吃 %42.9 · 占配额 %27",
+                "碳水 72 g · 占配额 28.8%",
+                "蛋白质 36 g · 占配额 24%",
+                "脂肪 12 g · 占配额 27%",
             ),
             restored.details(lunch),
         )
 
         val undone = journal.update(date) { it.copy(meals = it.meals.filterNot { m -> m.id == lunch.id }) }
         assertEquals("540", undone.total.kcal.display(0))
-        assertEquals("占已吃 %100 · 占配额 %27", undone.portions(breakfast))
+        assertEquals("占配额 27%", undone.portions(breakfast))
         assertEquals(notes, journal.load(date).note)
         assertEquals(target.kcal, journal.load(date.plusDays(1)).target?.kcal)
         assertNull(journal.load(date.minusDays(1)).target)
@@ -388,7 +388,7 @@ class JournalTest {
         assertEquals("半碗，2蛋", parseMeal("Carbs 60g, Protein 30g, Fat 10g ＃半碗，2蛋")?.note)
         assertEquals("0/2.5/10", parseMeal("碳水0克、蛋白质2.5 ／ 脂肪10")?.raw?.input())
         assertEquals("—", percent(0.toBigDecimal(), 0.toBigDecimal()))
-        assertEquals("%0", percent(0.toBigDecimal(), 1.toBigDecimal()))
+        assertEquals("0%", percent(0.toBigDecimal(), 1.toBigDecimal()))
 
         // Fenced Markdown code block extraction from AI prompt response
         val aiResponse = """

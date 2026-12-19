@@ -17,7 +17,7 @@ fun BigDecimal.display(digits: Int = 1): String =
 
 fun percent(value: BigDecimal, total: BigDecimal?): String =
     if (total == null || total.signum() <= 0) "—"
-    else "%" + value.movePointRight(2).divide(total, 1, HALF_UP).display()
+    else value.movePointRight(2).divide(total, 1, HALF_UP).display() + "%"
 
 enum class Gender(val label: String) {
     MALE("男"),
@@ -203,14 +203,21 @@ data class MealExtras(
     val aminoAcids: String = "",
     val scores: Map<MealMetric, Int> = emptyMap(),
     val vitaminHints: Set<Vitamin>? = null,
+    val ingredients: String = "",
+    val sources: Map<String, Int> = emptyMap(),
 ) {
     val isEmpty: Boolean
         get() = scores.isEmpty() && fiberG == null && oilG == null && saltG == null && sodiumMg == null &&
-            vitamins.isBlank() && aminoAcids.isBlank() && vitaminHints == null
+            vitamins.isBlank() && aminoAcids.isBlank() && vitaminHints == null && ingredients.isBlank() && sources.isEmpty()
 
     fun toInputSegment(): String {
         if (isEmpty) return ""
         val parts = buildList {
+            if (ingredients.isNotBlank()) add("食材:$ingredients")
+            listOf("维源" to vitaminFoods, "矿源" to mineralFoods).forEach { (label, group) ->
+                val known = sources.inGroup(group)
+                if (known.isNotEmpty()) add(label + ":" + known.entries.joinToString(",") { "${it.key}:${it.value}" })
+            }
             scores.forEach { (metric, score) -> add("${metric.inputKey}:$score") }
             fiberG?.let { add("纤维:${it.stripTrailingZeros().toPlainString()}g") }
             oilG?.let { add("油:${it.stripTrailingZeros().toPlainString()}g") }
@@ -238,8 +245,12 @@ data class Meal(
     val id: UUID = UUID.randomUUID(),
     val zone: ZoneId = ZoneId.systemDefault(),
     val extras: MealExtras = MealExtras.EMPTY,
+    val libraryId: UUID? = null,
+    val servings: BigDecimal = BigDecimal.ONE,
+    val photos: List<UUID> = emptyList(),
 ) {
     init {
+        require(servings.signum() > 0)
         require(factor.signum() > 0) { "修正系数必须大于零" }
     }
 
@@ -269,6 +280,11 @@ data class Day(
 ) {
     val total: Macros = meals.fold(Macros.ZERO) { sum, meal -> sum + meal.adjusted }
 
+    val sources by lazy {
+        meals.flatMap { it.extras.sources.entries }.groupBy { it.key }.mapValues { (_, entries) ->
+            entries.sumOf { it.value }.coerceAtMost(3)
+        }
+    }
     val dailyScores: Map<MealMetric, Int> by lazy {
         MealMetric.entries.mapNotNull { metric ->
             val scores = meals.mapNotNull { it.extras.scores[metric] }
@@ -284,11 +300,11 @@ data class Day(
     )
 
     fun portions(meal: Meal): String =
-        "占已吃 ${percent(meal.adjusted.kcal, total.kcal)} · 占配额 ${percent(meal.adjusted.kcal, target?.kcal)}"
+        "占配额 ${percent(meal.adjusted.kcal, target?.kcal)}"
 
     fun details(meal: Meal): List<String> = NUTRIENT_LABELS.mapIndexed { i, name ->
         val amount = meal.adjusted.grams[i]
-        "$name ${amount.display()} g · 占已吃 ${percent(amount, total.grams[i])} · 占配额 ${percent(amount, target?.quota?.get(i))}"
+        "$name ${amount.display()} g · 占配额 ${percent(amount, target?.quota?.get(i))}"
     }
 }
 
@@ -305,6 +321,8 @@ data class DaySummary(
     val searchKeywords: String = "",
     val dailyScores: Map<MealMetric, Int> = emptyMap(),
     val maintenanceKcal: BigDecimal? = null,
+    val sources: Map<String,Int> = emptyMap(),
+    val links: List<UUID> = emptyList(),
 )
 
 data class PlanEntry(
@@ -384,32 +402,13 @@ data class UserPreferences(
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
 )
 
-fun energyRatio(values: List<BigDecimal>): String {
+// Largest remainder rounding keeps a three-part energy bar at exactly 100%.
+fun shares(values: List<BigDecimal>): List<Int> {
     val sum = values.reduce(BigDecimal::add)
-    if (sum.signum() == 0) return "—"
-    val scale = values.maxOf { it.scale().coerceAtLeast(0) }
-    val integers = values.map { it.movePointRight(scale).toBigIntegerExact() }
-    val gcd = integers.reduce { a, b -> a.gcd(b) }
-    val exact = integers.map { it / gcd }
-    val fallback = exact.joinToString(":")
-    if (exact.max() <= 16.toBigInteger()) return fallback
-    fun checked(parts: List<BigDecimal>): String? {
-        val denom = parts.reduce(BigDecimal::add)
-        if (denom.signum() == 0) return null
-        val errors = values.indices.map { i -> (parts[i] * sum - values[i] * denom).abs() }
-        if (values.indices.any { values[it].signum() != parts[it].signum() } ||
-            errors.max() * 200.toBigDecimal() > sum * denom
-        ) return null
-        return (if (errors.max().signum() == 0) "" else "≈ ") + parts.joinToString(":") { it.display() }
-    }
-    for (n in 1..48) {
-        val parts = values.map { (it * n.toBigDecimal()).divide(sum, 0, HALF_UP) }
-        if (parts.max() <= 16.toBigDecimal() && parts.reduce(BigDecimal::add) == n.toBigDecimal()) {
-            checked(parts)?.let { return it }
-        }
-    }
-    for (n in 2..10) {
-        checked(values.map { (it * n.toBigDecimal()).divide(values.max(), 1, HALF_UP) })?.let { return it }
-    }
-    return fallback
+    if (sum.signum() == 0) return emptyList()
+    val scaled = values.map { it.movePointRight(2) }
+    val parts = scaled.map { it.divideToIntegralValue(sum).toInt() }.toMutableList()
+    values.indices.sortedByDescending { scaled[it].remainder(sum) }.take(100 - parts.sum()).forEach { parts[it]++ }
+    return parts
 }
+fun energyRatio(values: List<BigDecimal>) = shares(values).joinToString(" / ") { "$it%" }.ifEmpty { "—" }

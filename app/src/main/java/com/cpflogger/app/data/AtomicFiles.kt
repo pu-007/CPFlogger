@@ -54,9 +54,9 @@ object AtomicFiles {
         Files.move(temp.toPath(), file.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
     }
 
-    fun commitBatch(root: File, writes: List<Pair<File, String>>) {
-        if (writes.isEmpty()) return
-        if (writes.size == 1) {
+    fun commitBatch(root: File, writes: List<Pair<File, String>>, copies: Map<File, File> = emptyMap()) {
+        if (writes.isEmpty() && copies.isEmpty()) return
+        if (writes.size == 1 && copies.isEmpty()) {
             val (target, content) = writes.first()
             writeAtomic(target, content)
             return
@@ -64,11 +64,16 @@ object AtomicFiles {
         val txDir = File(root, ".tx")
         txDir.mkdirs()
         val txLog = File(txDir, "pending-commit.txt")
-        val staged = writes.mapIndexed { idx, (target, content) ->
+        val documents = writes.toMap()
+        val staged = (copies.keys + documents.keys).mapIndexed { idx, target ->
+            require(target.canonicalFile.toPath().startsWith(root.canonicalFile.toPath()))
+            require(target.path.none { it in "\r\n\t" })
             target.parentFile?.mkdirs()
             val tmp = File(target.parentFile, "${target.name}.tx$idx.tmp")
             FileOutputStream(tmp).use { out ->
-                out.write(content.toByteArray(Charsets.UTF_8))
+                val source = copies[target]
+                if (source != null) source.inputStream().use { it.copyTo(out) }
+                else out.write(documents.getValue(target).toByteArray(Charsets.UTF_8))
                 out.fd.sync()
             }
             tmp to target

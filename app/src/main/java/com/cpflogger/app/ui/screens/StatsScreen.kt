@@ -20,6 +20,7 @@ import androidx.compose.ui.text.font.FontWeight
 import androidx.compose.ui.text.style.TextAlign
 import androidx.compose.ui.unit.dp
 import com.cpflogger.app.domain.*
+import com.cpflogger.app.ui.components.CoverageWeek
 import com.cpflogger.app.ui.components.ScoreRow
 import com.cpflogger.app.ui.components.EnergyDetails
 import com.cpflogger.app.ui.components.MacroBreakdown
@@ -39,6 +40,7 @@ import androidx.compose.ui.input.pointer.pointerInput
 @Composable
 fun StatsScreen(
     day: Day?,
+    onAnalyze: ((LocalDate, LocalDate) -> Unit)? = null,
     summaries: List<DaySummary>,
     measurements: List<MeasurementEntry>,
     plans: List<PlanEntry>,
@@ -51,7 +53,7 @@ fun StatsScreen(
 
     Column(Modifier.fillMaxSize().padding(horizontal = 16.dp)) {
         Row(Modifier.fillMaxWidth().padding(vertical = 8.dp), horizontalArrangement = Arrangement.spacedBy(4.dp)) {
-            listOf("当日", "近7天", "月度", "身体").forEachIndexed { idx, label ->
+            listOf("当日", "周", "月度", "身体").forEachIndexed { idx, label ->
                 val selected = idx == tab
                 Surface(onClick = { tab = idx }, shape = RoundedCornerShape(12.dp),
                     color = if (selected) MaterialTheme.colorScheme.primary else Color.Transparent,
@@ -66,12 +68,23 @@ fun StatsScreen(
         Column(Modifier.fillMaxWidth().verticalScroll(scroll), verticalArrangement = Arrangement.spacedBy(16.dp)) {
             when (tab) {
                 0 -> DayDetailCharts(day)
-                1 -> RangeTrendCard(
-                    title = "近 7 天 · ${LocalDate.now().minusDays(6).format(DateTimeFormatter.ofPattern("M/d"))} – ${LocalDate.now().format(DateTimeFormatter.ofPattern("M/d"))}",
-                    dates = (6 downTo 0).map { LocalDate.now().minusDays(it.toLong()) },
-                    summaryMap = summaryMap,
-                    onSelectDate = onSelectDate,
-                )
+                1 -> {
+                    var rolling by rememberSaveable { mutableStateOf(false) }
+                    var offset by rememberSaveable { mutableLongStateOf(0L) }
+                    val end = if (rolling) LocalDate.now() else weekEndingOn(day?.date ?: LocalDate.now()).plusWeeks(offset)
+                    val dates = (6 downTo 0).map { end.minusDays(it.toLong()) }
+                    FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                        FilterChip(!rolling, { rolling = false }, { Text("自然周") })
+                        FilterChip(rolling, { rolling = true }, { Text("近7天") })
+                        if (!rolling) {
+                            TextButton({ offset-- }) { Text("‹ 上周") }
+                            TextButton({ offset++ }) { Text("下周 ›") }
+                        }
+                    }
+                    val fmt = DateTimeFormatter.ofPattern("M/d")
+                    CoverageWeek(dates,summaryMap,onSelectDate,onAnalyze?.let { { it(dates.first(),end) } })
+                    RangeTrendCard("${dates.first().format(fmt)} – ${end.format(fmt)}", dates,summaryMap,onSelectDate)
+                }
                 2 -> {
                     val monthDates = remember(currentMonth) {
                         (1..currentMonth.lengthOfMonth()).map { currentMonth.atDay(it) }
@@ -201,7 +214,7 @@ private fun ProfileHistoryCard(plans: List<PlanEntry>) {
                     Text("${p.gender.label} · ${p.age} 岁 · ${p.heightCm.display()} cm · ${p.weightKg.display()} kg")
                     val lifting = if (p.hasLifting) "有力训 · ${p.trainingLevel.label}" else "无力训"
                     Text("$lifting · 每周有氧 ${p.weeklyCardioKcal.display()} kcal")
-                    Text("${p.targetMode.label} · 减脂缺口 %${p.cuttingDeficitPercent.display()} · 增肌盈余 %${p.bulkingSurplusPercent.display()}")
+                    Text("${p.targetMode.label} · 减脂缺口 ${p.cuttingDeficitPercent.display()}% · 增肌盈余 ${p.bulkingSurplusPercent.display()}%")
                     Text("估餐系数 · 减脂 ×${p.cuttingFactor.display(2)} · 增肌 ×${p.bulkingFactor.display(2)}")
                     val types = if (p.hasLifting) listOf(DayType.REST, DayType.TRAINING) else listOf(DayType.NO_LIFT_DAILY)
                     types.forEach { type ->
@@ -209,7 +222,7 @@ private fun ProfileHistoryCard(plans: List<PlanEntry>) {
                         Text("${type.label} · ${t.kcal.display(0)} kcal · 碳/蛋/脂 ${t.quotas.displaySlash()} g")
                     }
                     when (p.targetMode) {
-                        TargetMode.MANUAL_RATIO -> Text("手设供能比 ${p.manualRatioShares.displaySlash()}")
+                        TargetMode.MANUAL_RATIO -> Text("手设供能比 ${energyRatio(p.manualRatioShares.grams)}")
                         TargetMode.MANUAL_PER_KG -> Text("每公斤碳水 力训 ${p.carbsPerKgTraining.display()} / 休息 ${p.carbsPerKgRest.display()} · 蛋白质 ${p.proteinPerKg.display()} · 固定脂肪 ${p.manualFatGrams.display()} g")
                         TargetMode.FORMULA_RECOMMENDED -> {
                             Text(p.bmrMethod.label)

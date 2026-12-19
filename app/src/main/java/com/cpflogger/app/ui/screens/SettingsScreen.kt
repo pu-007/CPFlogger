@@ -30,6 +30,7 @@ import java.time.LocalTime
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
+    aiEnabled: Boolean, onAI: () -> Unit,
     activePlan: PlanEntry?,
     latestBody: BodyProfile?,
     preferences: UserPreferences,
@@ -71,9 +72,10 @@ fun SettingsScreen(
 
     var manualTrainKcal by rememberSaveable(activePlan?.id) { mutableStateOf((activePlan?.trainingTarget?.kcal ?: BigDecimal("2000")).display(0)) }
     var manualRestKcal by rememberSaveable(activePlan?.id) { mutableStateOf((activePlan?.restTarget?.kcal ?: BigDecimal("1800")).display(0)) }
-    var ratioC by rememberSaveable(activePlan?.id) { mutableStateOf((activePlan?.manualRatioShares?.carbs ?: BigDecimal("5")).display()) }
-    var ratioP by rememberSaveable(activePlan?.id) { mutableStateOf((activePlan?.manualRatioShares?.protein ?: BigDecimal("3")).display()) }
-    var ratioF by rememberSaveable(activePlan?.id) { mutableStateOf((activePlan?.manualRatioShares?.fat ?: BigDecimal("2")).display()) }
+    val percentages = activePlan?.manualRatioShares?.grams?.let(::shares)?.takeIf { it.isNotEmpty() } ?: listOf(50,30,20)
+    var ratioC by rememberSaveable(activePlan?.id) { mutableStateOf(percentages[0].toString()) }
+    var ratioP by rememberSaveable(activePlan?.id) { mutableStateOf(percentages[1].toString()) }
+    var ratioF by rememberSaveable(activePlan?.id) { mutableStateOf(percentages[2].toString()) }
 
     var cPerKgTrain by rememberSaveable(activePlan?.id) { mutableStateOf((activePlan?.carbsPerKgTraining ?: BigDecimal("2.5")).display()) }
     var cPerKgRest by rememberSaveable(activePlan?.id) { mutableStateOf((activePlan?.carbsPerKgRest ?: BigDecimal("1.9")).display()) }
@@ -117,7 +119,7 @@ fun SettingsScreen(
     }
 
     val ratioShares = listOf(ratioC, ratioP, ratioF).mapNotNull(::decimal)
-        .takeIf { it.size == 3 && it.any { value -> value.signum() > 0 } }?.let(::Macros)
+        .takeIf { it.size == 3 && it.sumOf { value -> value }.compareTo(100.toBigDecimal()) == 0 }?.let(::Macros)
     val targetsTriple = when (targetMode) {
         TargetMode.FORMULA_RECOMMENDED -> (formulaPreview as? FormulaOutcome.Success)?.let {
             Triple(it.trainingTarget, it.restTarget, it.noLiftTarget)
@@ -148,6 +150,9 @@ fun SettingsScreen(
             .padding(16.dp),
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
+        FilledTonalButton(onAI,modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)) {
+            Text(if (aiEnabled) "✨ AI 助手已开启 · 模型与记忆" else "AI 与启动方式 · 连接模型、桌面快捷方式")
+        }
         // ==================== 卡片一：身体资料与当前阶段 ====================
         SettingsCard(
             title = "身体资料与当前阶段",
@@ -361,9 +366,9 @@ fun SettingsScreen(
         // ==================== 卡片三：AI 估餐与修正系数 ====================
         SettingsCard(
             title = "AI 估餐与修正系数",
-            subtitle = "复制或编辑提示词，设置新餐的修正倍数。",
+            subtitle = if (aiEnabled) "设置新餐的修正倍数。" else "复制或编辑提示词，设置新餐的修正倍数。",
         ) {
-            Surface(
+            if (!aiEnabled) Surface(
                 color = MaterialTheme.colorScheme.surfaceContainerLow,
                 shape = RoundedCornerShape(12.dp),
                 border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant),
@@ -395,7 +400,7 @@ fun SettingsScreen(
                 }
             }
 
-            if (!editingPrompt) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+            if (!aiEnabled && !editingPrompt) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                 Button(onClick = { onCopyPrompt(aiPrompt) }, shape = RoundedCornerShape(14.dp)) {
                     Text("复制提示词", fontWeight = FontWeight.Bold)
                 }

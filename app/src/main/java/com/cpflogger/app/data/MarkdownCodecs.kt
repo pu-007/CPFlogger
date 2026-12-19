@@ -135,7 +135,7 @@ object DayMarkdown {
             val noteToken = b64Encode(meal.note)
             val extrasSeg = meal.extras.toInputSegment()
             val extrasAttr = if (extrasSeg.isNotEmpty()) " extras=${b64Encode(extrasSeg)}" else ""
-            appendLine("<!-- cpf:meal-v2 id=${meal.id} time=${meal.time} tz=${meal.zone.id} factor=${meal.factor.stripTrailingZeros().toPlainString()} exact=${meal.isExactWeight} raw=${meal.raw.input()} note=$noteToken$extrasAttr -->")
+            appendLine("<!-- cpf:meal-v2 id=${meal.id} time=${meal.time} tz=${meal.zone.id} factor=${meal.factor.stripTrailingZeros().toPlainString()} exact=${meal.isExactWeight} raw=${meal.raw.input()} note=$noteToken$extrasAttr${meal.libraryId?.let { " libraryId=$it servings=${meal.servings}" }.orEmpty()}${if (meal.photos.isEmpty()) "" else " photos=${meal.photos.joinToString(",")}"} -->")
             val notePart = if (meal.note.isBlank()) {
                 if (meal.isExactWeight) "按原值 ×1.00" else "估算 ×${meal.factor.display(2)}"
             } else {
@@ -143,6 +143,7 @@ object DayMarkdown {
             }
             appendLine("- ${meal.time} · ${meal.adjusted.kcal.display(0)} kcal · $notePart · ${day.portions(meal)}")
             appendLine("  - 原始 ${meal.raw.displaySlash()} g · ${meal.raw.kcal.display(0)} kcal · ×${meal.factor.display(2)} → ${meal.adjusted.displaySlash()} g · ${meal.adjusted.kcal.display(0)} kcal（供能比 ${meal.adjusted.ratio}）")
+            meal.photos.forEach { appendLine("  - [餐食照片](../../../attachments/$it.jpg)") }
             day.details(meal).forEach { appendLine("  - $it") }
             if (!meal.extras.isEmpty) {
                 appendLine("  - 微营养与油盐：${escapeInlineMd(extrasSeg)}")
@@ -200,6 +201,9 @@ object DayMarkdown {
                 id = UUID.fromString(requireNotNull(kv["id"])),
                 zone = ZoneId.of(kv["tz"] ?: ZoneId.systemDefault().id),
                 extras = parseMealExtras(extrasRaw),
+                libraryId = kv["libraryId"]?.let(UUID::fromString),
+                servings = kv["servings"]?.toBigDecimal() ?: BigDecimal.ONE,
+                photos = kv["photos"]?.split(',')?.map(UUID::fromString).orEmpty(),
             )
         }
         require(meals.distinctBy { it.id }.size == meals.size) { "存在重复餐次 ID" }

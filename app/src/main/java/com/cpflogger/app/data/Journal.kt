@@ -4,6 +4,7 @@ import com.cpflogger.app.domain.*
 import java.io.File
 import java.math.BigDecimal
 import java.time.LocalDate
+import java.util.UUID
 
 data class ImportConflictItem(
     val date: LocalDate,
@@ -105,10 +106,12 @@ class Journal(val root: File) {
     }
 
     @Synchronized
-    fun update(date: LocalDate, change: (Day) -> Day): Day {
+    fun update(date: LocalDate, drafts: Map<UUID, File> = emptyMap(), change: (Day) -> Day): Day {
         val next = change(load(date)).copy(isPersisted = true)
         require(next.date == date)
-        AtomicFiles.writeAtomic(dayFile(date), DayMarkdown.encode(next))
+        val photos = drafts.filterKeys { id -> next.meals.any { id in it.photos } }
+            .mapKeys { (id, _) -> File(root, "attachments/$id.jpg").also { require(!it.exists()) } }
+        AtomicFiles.commitBatch(root, listOf(dayFile(date) to DayMarkdown.encode(next)), photos)
         return next
     }
 
@@ -261,6 +264,7 @@ class Journal(val root: File) {
                 dayType = day?.dayType,
                 searchKeywords = keywords,
                 dailyScores = day?.dailyScores.orEmpty(),
+                sources = day?.sources.orEmpty(), links = day?.meals.orEmpty().mapNotNull { it.libraryId },
                 maintenanceKcal = day?.energyEstimate?.maintenanceFor(day.dayType),
             )
         }
@@ -282,9 +286,19 @@ class Journal(val root: File) {
     }
 
     @Synchronized
+    fun clearPhotos() {
+        val changes = listDaySummaries().filter { it.mealCount > 0 }.mapNotNull { summary ->
+            val day = load(summary.date)
+            if (day.meals.none { it.photos.isNotEmpty() }) null else dayFile(day.date) to DayMarkdown.encode(day.copy(meals = day.meals.map { it.copy(photos = emptyList()) }))
+        }
+        AtomicFiles.commitBatch(root, changes)
+        File(root, "attachments").listFiles()?.filter { it.extension == "jpg" }?.forEach { it.delete() }
+    }
+
+    @Synchronized
     fun exportAllMarkdownFiles(): Map<String, String> {
         val result = linkedMapOf<String, String>()
-        val baseDirs = listOf("journal", "profile", "settings", "reference")
+        val baseDirs = listOf("journal", "profile", "settings", "reference", "library", "memory", "conversations")
         for (dirName in baseDirs) {
             val dir = File(root, dirName)
             if (!dir.exists()) continue
@@ -300,13 +314,32 @@ class Journal(val root: File) {
     }
 
     @Synchronized
-    fun importMarkdownMap(files: Map<String, String>): ImportSummary {
+    fun importMarkdownMap(files: Map<String, String>, photos: Map<UUID, File> = emptyMap()): ImportSummary {
         var importedDaysCount = 0
         var importedMeasCount = 0
         val conflicts = mutableListOf<ImportConflictItem>()
         val tamperedDates = mutableListOf<LocalDate>()
 
         val writes = linkedMapOf<File, String>()
+        val copies = linkedMapOf<File, File>()
+        val photoIds = mutableMapOf<UUID, UUID>()
+        fun resolvePhoto(id: UUID): UUID = photoIds.getOrPut(id) {
+            val source = photos[id] ?: return@getOrPut id
+            require(source.length() in 1..4_194_304L)
+            var candidate = id
+            while (true) {
+                val target = File(root, "attachments/$candidate.jpg")
+                val existing = copies[target] ?: target.takeIf { it.isFile }
+                if (existing == null) {
+                    copies[target] = source
+                    break
+                }
+                val data = source.readBytes()
+                if (existing.readBytes().contentEquals(data)) break
+                candidate = UUID.nameUUIDFromBytes(candidate.toString().toByteArray() + data)
+            }
+            candidate
+        }
         fun mergeNote(local: String, incoming: String): String = when {
             local.isEmpty() -> incoming
             incoming.isEmpty() || local == incoming || local.endsWith("\n" + incoming) -> local
@@ -339,11 +372,12 @@ class Journal(val root: File) {
             writes[promptFile] = text
         }
 
+        val libraryIds = mergeLibrary(files, writes)
         for ((path, content) in files) {
-            require(path.split('/').none { it in setOf("", "..", ".") }) { "备份路径无效" }
+            require(path.none(Char::isISOControl) && path.split('/').none { it in setOf("", "..", ".") }) { "备份路径无效" }
             if (!path.endsWith(".md")) continue
             val target = File(root, path)
-            if (path.startsWith("reference/") || (path.startsWith("journal/") && ".conflict" in path)) {
+            if (path.startsWith("reference/") || path.startsWith("memory/") || path.startsWith("conversations/") || (path.startsWith("journal/") && ".conflict" in path)) {
                 if (!target.exists()) writes[target] = content
                 else if (AtomicFiles.readUtf8Strict(target) != content) {
                     writes[conflictFile(target, content)] = content
@@ -368,7 +402,11 @@ class Journal(val root: File) {
                 }
                 continue
             }
-            val incoming = decoded.day
+            val incoming = decoded.day.copy(meals = decoded.day.meals.map { original ->
+                val meal = original.copy(photos = original.photos.map(::resolvePhoto))
+                val id = meal.libraryId ?: return@map meal
+                libraryIds[id]?.let { meal.copy(libraryId = it) } ?: meal.editContent(meal.content())
+            })
             require(target == dayFile(incoming.date)) { "备份日期与文件路径不符" }
             if (!decoded.checksumMatches) tamperedDates += incoming.date
             if (!target.exists()) {
@@ -386,7 +424,7 @@ class Journal(val root: File) {
             val differingMeals = incoming.meals.any { meal -> localMeals[meal.id]?.let { it != meal } == true }
             if (localHeader != incomingHeader || differingNotes || differingMeals) {
                 conflicts += ImportConflictItem(incoming.date, local, incoming)
-                writes[conflictFile(target, content)] = content
+                writes[conflictFile(target, content)] = DayMarkdown.encode(incoming)
             } else {
                 val meals = (local.meals + incoming.meals).distinctBy { it.id }
                     .sortedWith(compareBy<Meal> { it.time }.thenBy { it.id.toString() })
@@ -397,7 +435,7 @@ class Journal(val root: File) {
                 }
             }
         }
-        AtomicFiles.commitBatch(root, writes.toList())
+        AtomicFiles.commitBatch(root, writes.toList(), copies)
 
         return ImportSummary(
             importedDays = importedDaysCount,

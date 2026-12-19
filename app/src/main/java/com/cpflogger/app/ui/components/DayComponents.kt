@@ -10,6 +10,8 @@ import androidx.compose.runtime.*
 import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.contentDescription
+import androidx.compose.ui.semantics.semantics
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.geometry.Offset
 import androidx.compose.ui.graphics.Color
@@ -106,6 +108,7 @@ fun DaySummaryCard(
                     }
                 }
             }
+            EnergyStrip(day.total)
             if (day.meals.isNotEmpty() && day.energyEstimate != null) {
                 val balance = day.energyEstimate.maintenanceFor(day.dayType) - day.total.kcal
                 Surface(color = scheme.primaryContainer, shape = RoundedCornerShape(12.dp)) {
@@ -403,10 +406,14 @@ fun SevenDayCalorieSparkline(
 fun DualAddBottomBar(
     enabled: Boolean,
     onSmartPaste: () -> Unit,
+    ai: Boolean,
+    onLibrary: () -> Unit,
     onManualInput: () -> Unit,
 ) {
     val imeBottom = WindowInsets.ime.asPaddingValues().calculateBottomPadding()
     if (imeBottom > 40.dp) return
+    val configuration = androidx.compose.ui.platform.LocalConfiguration.current
+    val compact = configuration.screenWidthDp < 290 * configuration.fontScale
 
     Box(
         modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)
@@ -416,11 +423,14 @@ fun DualAddBottomBar(
         Row(Modifier.widthIn(max = 520.dp).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Button(onClick = onSmartPaste, enabled = enabled, shape = RoundedCornerShape(14.dp),
                 contentPadding = PaddingValues(8.dp), modifier = Modifier.weight(1f).heightIn(min = 50.dp)) {
-                Text("智能粘贴", style = MaterialTheme.typography.titleMedium)
+                Text(when { compact && ai -> "拍照"; compact -> "粘贴"; ai -> "拍照记录"; else -> "智能粘贴" }, style = MaterialTheme.typography.titleMedium)
             }
             FilledTonalButton(onClick = onManualInput, enabled = enabled, shape = RoundedCornerShape(14.dp),
                 contentPadding = PaddingValues(8.dp), modifier = Modifier.weight(1f).heightIn(min = 50.dp)) {
-                Text("手动输入", style = MaterialTheme.typography.titleMedium)
+                Text(when { compact && ai -> "文字"; compact -> "手填"; ai -> "文字记录"; else -> "手动输入" }, style = MaterialTheme.typography.titleMedium)
+            }
+            FilledTonalIconButton(onClick = onLibrary,enabled = enabled, modifier = Modifier.size(50.dp).semantics { contentDescription = "饮食库" }) {
+                Text("🍱",style = MaterialTheme.typography.titleLarge)
             }
         }
     }
