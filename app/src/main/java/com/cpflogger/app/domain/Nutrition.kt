@@ -101,12 +101,14 @@ data class Target(
 
     val quota: List<BigDecimal> get() = quotas.grams
 
-    val ratioDisplay: String
+    val energyShares: List<Int>
         get() = if (mode == TargetMode.MANUAL_RATIO && manualShares != null) {
-            energyRatio(manualShares.grams)
+            shares(manualShares.grams)
         } else {
-            quotas.ratio
+            shares(quotas.energy)
         }
+
+    val ratioDisplay: String get() = energyShares.joinToString(" / ") { "$it%" }.ifEmpty { "—" }
 
     companion object {
         fun fromRatio(

@@ -2,12 +2,16 @@ package com.cpflogger.app.ai
 
 import android.app.Application
 import android.net.Uri
+import android.graphics.ImageDecoder
+import java.io.File
 import androidx.compose.runtime.*
 import com.cpflogger.app.*
 import com.cpflogger.app.domain.*
 import kotlinx.coroutines.*
 import java.util.UUID
 import java.time.LocalDate
+
+const val MAX_PHOTOS = 5
 
 class AssistantSession(private val app: Application,private val model: DayModel,private val scope: CoroutineScope) {
     val store = ServiceStore(app)
@@ -55,16 +59,22 @@ class AssistantSession(private val app: Application,private val model: DayModel,
         }
         options = config; app.syncShortcuts(config.enabled)
     }
-    fun addPhoto(uri: Uri, camera: Boolean = false) {
-        if (photos.size + loading >= 5) { error = "每次最多发送 5 张照片"; return }
-        val id = chat.id
+    private var pendingPhotos by mutableIntStateOf(0)
+    val canAddPhoto get() = !busy && photos.size + pendingPhotos < MAX_PHOTOS
+    fun addPhoto(uri: Uri) {
+        if (uri.scheme == "content") addPhoto(ImageDecoder.createSource(app.contentResolver,uri))
+    }
+    fun addPhoto(source: ImageDecoder.Source, capture: File? = null) {
+        if (!canAddPhoto) { capture?.delete(); error = "每次最多发送 $MAX_PHOTOS 张照片"; return }
+        val owner = chat
+        pendingPhotos++
         loading++
         scope.launch {
             try {
-                val file = withContext(Dispatchers.IO) { app.compressedPhoto(uri) }
-                if (chat.id == id) photos = photos + file else app.photoDraft(file).delete()
-            } catch (_: Exception) { error = "无法读取这张图片，请重新选择" }
-            finally { loading--; if (camera) app.cameraFile().delete() }
+                val file = withContext(Dispatchers.IO) { app.compressedPhoto(source) }
+                if (chat === owner) photos = photos + file else app.photoDraft(file).delete()
+            } catch (_: Exception) { if (chat === owner) error = "无法读取这张图片，请重新选择" }
+            finally { loading--; pendingPhotos--; capture?.delete() }
         }
     }
     private fun loadRefs(block: () -> List<Citation>) {

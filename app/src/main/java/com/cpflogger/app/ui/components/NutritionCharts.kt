@@ -49,39 +49,6 @@ internal fun EnergyShareBar(macros: Macros) {
 }
 
 @Composable
-internal fun MacroComparison(macros: Macros, target: Target?) {
-    val ext = LocalCpfColors.current
-    val inks = listOf(ext.carbsDeep, ext.proteinDeep, ext.fatDeep)
-    val hasIntake = macros.kcal.signum() > 0
-    Text("全天供能比", style = MaterialTheme.typography.titleMedium)
-    @Composable fun ShareRow(title: String, values: Macros, ratio: String) {
-        Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
-            FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                Text(title, style = MaterialTheme.typography.bodyLarge)
-                Text(ratio, style = MaterialTheme.typography.titleMedium)
-            }
-            EnergyShareBar(values)
-        }
-    }
-    if (hasIntake) ShareRow("已摄入", macros, macros.ratio)
-    if (target != null) ShareRow("目标", target.quotas, target.ratioDisplay)
-    val compare = hasIntake && target != null
-    if (compare) Text("与目标相差（百分点）", style = MaterialTheme.typography.bodyLarge)
-    FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
-        verticalArrangement = Arrangement.spacedBy(6.dp)) {
-        NUTRIENT_LABELS.forEachIndexed { i, label ->
-            val difference = macros.shareDifference(i, target)
-            val delta = when {
-                difference == null -> ""
-                difference.signum() > 0 -> " +${difference.display()}"
-                else -> " ${difference.display()}"
-            }
-            Text("$label$delta", color = inks[i], style = MaterialTheme.typography.titleSmall)
-        }
-    }
-}
-
-@Composable
 internal fun MacroBreakdown(macros: Macros) {
     val ext = LocalCpfColors.current
     val inks = listOf(ext.carbsDeep, ext.proteinDeep, ext.fatDeep)

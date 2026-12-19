@@ -13,15 +13,15 @@ import androidx.compose.ui.Modifier
 import androidx.compose.ui.unit.dp
 import com.cpflogger.app.*
 import com.cpflogger.app.domain.*
-import com.cpflogger.app.ui.components.MacroAmounts
-import com.cpflogger.app.ui.components.NumberField
+import androidx.compose.ui.semantics.*
+import com.cpflogger.app.ui.components.*
 import java.math.BigDecimal
 import java.time.LocalTime
 import java.util.UUID
 
 @Composable
 fun LibrarySheet(state: AppUiState, model: DayModel, focus: UUID?, read: () -> String, copy: (String) -> Unit,
-                 dismiss: () -> Unit, insert: (Meal) -> Unit, pin: (LibraryItem) -> Unit,
+                 dismiss: () -> Unit, insert: (Meal) -> Unit,
                  ai: ((LibraryItem) -> Unit)? = null, proposal: Parsed? = null) {
     val day = state.day ?: return
     var expanded by remember { mutableStateOf(focus) }
@@ -32,8 +32,9 @@ fun LibrarySheet(state: AppUiState, model: DayModel, focus: UUID?, read: () -> S
     var pending by remember { mutableStateOf<Meal?>(null) }
     var message by remember { mutableStateOf("") }
     val selected = state.library.find { it.id == expanded }
-    val refs = state.summaries.filter { selected?.id in it.links }.sortedByDescending { it.date }
-    val total = refs.sumOf { it.links.count { id -> id == selected?.id } }
+    val counts = remember(state.summaries) { state.summaries.flatMap { it.links }.groupingBy { it }.eachCount() }
+    val refs = remember(state.summaries,selected) { state.summaries.filter { selected?.id in it.links }.sortedByDescending { it.date } }
+    val total = counts[selected?.id] ?: 0
     fun serve(item: LibraryItem, portions: BigDecimal) {
         val meal = item.serve(nowTime(),day.factor,portions)
         if (state.isToday) insert(meal) else pending = meal
@@ -46,10 +47,10 @@ fun LibrarySheet(state: AppUiState, model: DayModel, focus: UUID?, read: () -> S
         Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp).padding(bottom = 18.dp).imePadding()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("我的饮食库",Modifier.weight(1f),style = MaterialTheme.typography.titleLarge)
-                TextButton({ draft = ""; mode = "快速录入" }) { Text("＋ 快速录入") }
+                TextButton({ draft = ""; mode = "快速录入" }) { ActionLabel(MealGlyph.Add,"快速录入") }
             }
             if (state.library.size >= 5) OutlinedTextField(query,{ query = it },placeholder = { Text("搜索菜名或食材") },modifier = Modifier.fillMaxWidth(),singleLine = true)
-            if (state.library.isEmpty()) Text("展开餐卡点 ☆ 收藏，或粘贴一条记录快速录入。",Modifier.padding(vertical = 20.dp))
+            if (state.library.isEmpty()) Text("展开餐卡点 ☆ 收藏，或点快速录入添加整餐。",Modifier.padding(vertical = 20.dp))
             if (message.isNotEmpty()) Text(message,color = MaterialTheme.colorScheme.primary)
             val sorted = state.library.sortedWith(compareByDescending<LibraryItem> { it.id == focus }
                 .thenByDescending { item -> state.summaries.lastOrNull { item.id in it.links }?.date }.thenByDescending { it.added })
@@ -62,26 +63,32 @@ fun LibrarySheet(state: AppUiState, model: DayModel, focus: UUID?, read: () -> S
                                     Text(item.food.note.ifBlank { "未命名餐次" },style = MaterialTheme.typography.titleMedium)
                                     Text("${item.food.raw.kcal.display(0)} kcal · ${item.food.raw.displaySlash()} g",style = MaterialTheme.typography.bodyMedium)
                                 }
+                                val linked = counts[item.id] ?: 0
+                                TextButton({ expanded = item.id; mode = "关联记录" },
+                                    Modifier.semantics { contentDescription = "关联 $linked 次" },contentPadding = PaddingValues(8.dp)) {
+                                    ActionLabel(MealGlyph.Link,linked.toString())
+                                }
                                 Surface(shape = RoundedCornerShape(14.dp),color = MaterialTheme.colorScheme.primaryContainer) {
                                     Box(Modifier.size(48.dp).combinedClickable(onClickLabel = "记一份",onLongClickLabel = "选择份量",
                                         onClick = { serve(item, BigDecimal.ONE) },onLongClick = { expanded = item.id; mode = "份量" }),contentAlignment = Alignment.Center) {
-                                        Text("＋",style = MaterialTheme.typography.titleLarge)
+                                        Box(Modifier.semantics { contentDescription = "记一份" }) { Glyph(MealGlyph.Add) }
                                     }
                                 }
                             }
                             if (expanded == item.id) {
                                 if (item.food.extras.ingredients.isNotEmpty()) Text(item.food.extras.ingredients)
                                 MacroAmounts(item.food.raw)
-                                FlowRow(horizontalArrangement = Arrangement.spacedBy(3.dp)) {
-                                    if (ai != null) FilledTonalButton({ ai(item) }) { Text("✨ AI 改餐") }
-                                    TextButton({ draft = item.food.input(); mode = "编辑" }) { Text("编辑") }
-                                    TextButton({ paste(); mode = "更新" }) { Text("粘贴更新") }
-                                    TextButton({ copy(item.food.input()); message = "已复制本餐" }) { Text("复制") }
-                                    if (ai == null) TextButton({ copy("请根据接下来的要求增减食材，保留未改动部分。原餐 ${item.food.input()}\n" + state.aiPrompt); message = "已复制改餐提示词" }) { Text("改餐提示词") }
-                                    TextButton({ mode = "关联记录" }) { Text("关联 $total 次") }
-                                    TextButton({ pin(item) }) { Text("放到桌面") }
-                                    TextButton({ mode = "删除" }) { Text("删除",color = MaterialTheme.colorScheme.error) }
-                                }
+                                MealActions(buildList {
+                                    if (ai != null) add(MealAction(MealGlyph.Magic,"AI 改餐","改餐") { ai(item) })
+                                    else add(MealAction(MealGlyph.Magic,"改餐提示词","改餐") {
+                                        copy("请根据接下来的要求增减食材，保留未改动部分。原餐 ${item.food.input()}\n" + state.aiPrompt)
+                                        message = "已复制改餐提示词"
+                                    })
+                                    if (ai == null) add(MealAction(MealGlyph.Paste,"粘贴更新","更新") { paste(); mode = "更新" })
+                                    add(MealAction(MealGlyph.Edit,"编辑") { draft = item.food.input(); mode = "编辑" })
+                                    add(MealAction(MealGlyph.Copy,"复制") { copy(item.food.input()); message = "已复制本餐" })
+                                    add(MealAction(MealGlyph.Delete,"删除") { mode = "删除" })
+                                })
                             }
                         }
                     }
@@ -130,7 +137,7 @@ fun LibrarySheet(state: AppUiState, model: DayModel, focus: UUID?, read: () -> S
                         OutlinedTextField(extras,{ extras = it },label = { Text("食材与评分") },maxLines = 4)
                     } else {
                         OutlinedTextField(draft,{ draft = it }, label = { Text("原始克数、菜名和营养") },maxLines = 6)
-                        TextButton({ paste() }) { Text("粘贴记录") }
+                        if (ai == null || old == null) TextButton({ paste() }) { ActionLabel(MealGlyph.Paste,"粘贴记录") }
                     }
                     if (parsed == null) Text(if (mode == "编辑") "请检查三项克数和营养评分" else "请粘贴完整记录，例如 60/30/10 #牛肉饭")
                     else if (old != null) {

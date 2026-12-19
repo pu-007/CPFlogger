@@ -211,17 +211,15 @@ fun MealEntryCard(
             if (expanded) {
                 HorizontalDivider(color = scheme.outlineVariant)
                 val exact = meal.factor.compareTo(BigDecimal.ONE) == 0
-                FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-                    TextButton(onClick = onQuickEditName) { Text("改菜名") }
+                MealActions(buildList {
+                    add(MealAction(MealGlyph.Tag,"改菜名","改名",onQuickEditName))
                     if (!exact || day.factor.compareTo(BigDecimal.ONE) != 0) {
-                        TextButton(onClick = onToggleExactFactor) { Text(if (exact) "用系数" else "按原值") }
+                        add(MealAction(MealGlyph.Scale,if (exact) "用系数" else "按原值",if (exact) "系数" else "原值",onToggleExactFactor))
                     }
-                    TextButton(onClick = onEditContent) { Text("编辑") }
-                    TextButton(onClick = onCopy) { Text("复制") }
-                    TextButton(onClick = onDelete, colors = ButtonDefaults.textButtonColors(contentColor = scheme.error)) {
-                        Text("删除")
-                    }
-                }
+                    add(MealAction(MealGlyph.Edit,"编辑",run = onEditContent))
+                    add(MealAction(MealGlyph.Copy,"复制",run = onCopy))
+                    add(MealAction(MealGlyph.Delete,"删除",run = onDelete))
+                })
                 com.cpflogger.app.ai.Photos(meal.photos)
                 MealPortions(day, meal)
                 HorizontalDivider(color = scheme.outlineVariant)

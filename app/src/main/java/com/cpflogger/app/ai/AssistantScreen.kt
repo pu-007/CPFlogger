@@ -14,6 +14,8 @@ import androidx.compose.material3.*
 import androidx.compose.runtime.*
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
+import androidx.compose.ui.semantics.*
+import com.cpflogger.app.ui.components.*
 import androidx.compose.ui.draw.clip
 import androidx.compose.ui.graphics.asImageBitmap
 import androidx.compose.ui.layout.ContentScale
@@ -109,7 +111,7 @@ fun AssistantScreen(model: DayModel,state: AppUiState,camera: () -> Unit,setting
     var history by remember { mutableStateOf(false) }
     var choose by remember { mutableStateOf(false) }
     var sources by remember { mutableStateOf(false) }
-    val picker = rememberLauncherForActivityResult(PickMultipleVisualMedia(5)) { it.forEach { uri -> session.addPhoto(uri) } }
+    val picker = rememberLauncherForActivityResult(PickMultipleVisualMedia(MAX_PHOTOS)) { it.forEach { uri -> session.addPhoto(uri) } }
     val filePicker = rememberLauncherForActivityResult(OpenDocument()) { it?.let(session::file) }
     val scroll = rememberScrollState()
     val recent by produceState(emptyList<Chat>(),session.chat) { value = withContext(Dispatchers.IO) { session.personal.chats().take(3) } }
@@ -130,7 +132,7 @@ fun AssistantScreen(model: DayModel,state: AppUiState,camera: () -> Unit,setting
             if (session.chat.turns.isEmpty() && session.photos.isNotEmpty() && !session.busy) {
                 Surface(color = colors.primaryContainer,shape = RoundedCornerShape(22.dp),modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.padding(20.dp),verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                        Text("已选 ${session.photos.size} / 5 张照片",style = MaterialTheme.typography.titleLarge)
+                        Text("已选 ${session.photos.size} / $MAX_PHOTOS 张照片",style = MaterialTheme.typography.titleLarge)
                         Text("侧面照能看清厚度，餐后照能扣掉剩菜。点缩略图查看或移除，发送后才交给模型。")
                     }
                 }
@@ -148,13 +150,16 @@ fun AssistantScreen(model: DayModel,state: AppUiState,camera: () -> Unit,setting
                 }
                 val configuration = androidx.compose.ui.platform.LocalConfiguration.current
                 val compact = configuration.screenWidthDp < 330 * configuration.fontScale
-                val actions = listOf((if (compact) "📷 拍照" else "📷  拍照记录") to camera,
-                    (if (compact) "✎ 文字" else "✎  文字记录") to record,
-                    (if (compact) "🍱 推荐" else "🍱  下一餐吃啥") to { ask("推荐下一餐，给出健康版和放纵版") },
-                    (if (compact) "📊 复盘" else "📊  本周复盘") to { ask("分析本周饮食与营养来源并复盘") })
+                val actions = listOf(MealAction(MealGlyph.Camera,"拍照记录","拍照",camera),
+                    MealAction(MealGlyph.Edit,"文字记录","文字",record),
+                    MealAction(MealGlyph.Bowl,"下一餐吃啥","推荐") { ask("推荐下一餐，给出健康版和放纵版") },
+                    MealAction(MealGlyph.Chart,"本周复盘","复盘") { ask("分析本周饮食与营养来源并复盘") })
                 actions.chunked(2).forEach { pair -> Row(horizontalArrangement = Arrangement.spacedBy(10.dp)) {
-                    pair.forEach { (label,action) -> Surface(onClick = action,shape = RoundedCornerShape(18.dp),modifier = Modifier.weight(1f)) {
-                        Text(label,Modifier.padding(16.dp),style = MaterialTheme.typography.titleSmall)
+                    pair.forEach { action -> Surface(onClick = action.run,shape = RoundedCornerShape(18.dp),modifier = Modifier.weight(1f)) {
+                        Row(Modifier.padding(14.dp),verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(9.dp)) {
+                            Glyph(action.symbol,colors.primary)
+                            Text(if (compact) action.short else action.label,style = MaterialTheme.typography.titleSmall)
+                        }
                     } }
                 } }
                 if (recent.isNotEmpty()) Text("最近对话",style = MaterialTheme.typography.titleMedium)
@@ -213,9 +218,10 @@ fun AssistantScreen(model: DayModel,state: AppUiState,camera: () -> Unit,setting
                     enabled = !session.busy,modifier = Modifier.fillMaxWidth(), maxLines = 4,
                     colors = TextFieldDefaults.colors(focusedIndicatorColor = colors.surfaceVariant,unfocusedIndicatorColor = colors.surfaceVariant))
                 Row(verticalAlignment = Alignment.CenterVertically) {
-                    TextButton(camera,enabled = !session.busy) { Text("拍照") }
-                    TextButton({ picker.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly)) },enabled = !session.busy) { Text("相册") }
-                    TextButton({ choose = true },enabled = !session.busy) { Text("@ 引用") }
+                    IconButton(camera,enabled = session.canAddPhoto,modifier = Modifier.semantics { contentDescription = "拍照" }) { Glyph(MealGlyph.Camera) }
+                    IconButton({ picker.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly)) },enabled = session.canAddPhoto,
+                        modifier = Modifier.semantics { contentDescription = "相册" }) { Glyph(MealGlyph.Image) }
+                    TextButton({ choose = true },enabled = !session.busy,contentPadding = PaddingValues(2.dp)) { ActionLabel(MealGlyph.Link,"引用") }
                     Spacer(Modifier.weight(1f))
                     if (session.busy) TextButton({ session.job?.cancel() }) { Text("停止") }
                     else FilledIconButton({

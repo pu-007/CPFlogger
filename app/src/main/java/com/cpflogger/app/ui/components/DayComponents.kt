@@ -108,7 +108,7 @@ fun DaySummaryCard(
                     }
                 }
             }
-            EnergyStrip(day.total)
+            EnergyStrip(day.total,target)
             if (day.meals.isNotEmpty() && day.energyEstimate != null) {
                 val balance = day.energyEstimate.maintenanceFor(day.dayType) - day.total.kcal
                 Surface(color = scheme.primaryContainer, shape = RoundedCornerShape(12.dp)) {
@@ -138,21 +138,23 @@ fun DaySummaryCard(
                     }
                 }
             }
-            if (target != null || day.meals.isNotEmpty() || day.energyEstimate != null) FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+            if (target != null || day.meals.isNotEmpty() || day.energyEstimate != null) BoxWithConstraints(Modifier.fillMaxWidth()) {
+                val compact = maxWidth < 320.dp * LocalDensity.current.fontScale
                 val currentType = day.dayType ?: if (hasLifting) DayType.REST else DayType.NO_LIFT_DAILY
-                if (hasLifting && currentType != DayType.NO_LIFT_DAILY) {
-                    TextButton(onClick = {
-                        onSwitchDayType(if (currentType == DayType.TRAINING) DayType.REST else DayType.TRAINING)
-                    }) { Text("${currentType.shortLabel} ⇄") }
+                Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.SpaceBetween) {
+                    if (hasLifting && currentType != DayType.NO_LIFT_DAILY) {
+                        TextButton(onClick = {
+                            onSwitchDayType(if (currentType == DayType.TRAINING) DayType.REST else DayType.TRAINING)
+                        },contentPadding = PaddingValues(3.dp)) { ActionLabel(MealGlyph.Switch,currentType.shortLabel) }
+                    }
+                    TextButton(onClick = onEditTargetClick,contentPadding = PaddingValues(3.dp)) { ActionLabel(MealGlyph.Goal,if (compact) "目标" else "调整目标") }
+                    TextButton(onClick = { expanded = !expanded },contentPadding = PaddingValues(3.dp)) {
+                        ActionLabel(MealGlyph.Chart,if (expanded) "收起" else if (compact) "详情" else "营养详情")
+                    }
                 }
-                TextButton(onClick = onEditTargetClick) { Text("调整目标") }
-                TextButton(onClick = { expanded = !expanded }) { Text(if (expanded) "收起详情 ▴" else "营养详情 ▾") }
             }
             if (expanded) {
                 HorizontalDivider(color = scheme.outlineVariant)
-                if (day.total.kcal.signum() > 0 || target != null) {
-                    MacroComparison(day.total, target)
-                }
                 EnergyDetails(day, showBalance = false)
                 if (day.dailyScores.isNotEmpty()) ScoreRow(day.dailyScores, showNumber = false)
                 HorizontalDivider(color = scheme.outlineVariant)
@@ -413,7 +415,7 @@ fun DualAddBottomBar(
     val imeBottom = WindowInsets.ime.asPaddingValues().calculateBottomPadding()
     if (imeBottom > 40.dp) return
     val configuration = androidx.compose.ui.platform.LocalConfiguration.current
-    val compact = configuration.screenWidthDp < 290 * configuration.fontScale
+    val compact = configuration.screenWidthDp < 350 * configuration.fontScale
 
     Box(
         modifier = Modifier.fillMaxWidth().background(MaterialTheme.colorScheme.surface)
@@ -423,14 +425,14 @@ fun DualAddBottomBar(
         Row(Modifier.widthIn(max = 520.dp).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Button(onClick = onSmartPaste, enabled = enabled, shape = RoundedCornerShape(14.dp),
                 contentPadding = PaddingValues(8.dp), modifier = Modifier.weight(1f).heightIn(min = 50.dp)) {
-                Text(when { compact && ai -> "拍照"; compact -> "粘贴"; ai -> "拍照记录"; else -> "智能粘贴" }, style = MaterialTheme.typography.titleMedium)
+                ActionLabel(if (ai) MealGlyph.Camera else MealGlyph.Paste,when { compact && ai -> "拍照"; compact -> "粘贴"; ai -> "拍照记录"; else -> "智能粘贴" })
             }
             FilledTonalButton(onClick = onManualInput, enabled = enabled, shape = RoundedCornerShape(14.dp),
                 contentPadding = PaddingValues(8.dp), modifier = Modifier.weight(1f).heightIn(min = 50.dp)) {
-                Text(when { compact && ai -> "文字"; compact -> "手填"; ai -> "文字记录"; else -> "手动输入" }, style = MaterialTheme.typography.titleMedium)
+                ActionLabel(MealGlyph.Edit,when { compact && ai -> "文字"; compact -> "手填"; ai -> "文字记录"; else -> "手动输入" })
             }
             FilledTonalIconButton(onClick = onLibrary,enabled = enabled, modifier = Modifier.size(50.dp).semantics { contentDescription = "饮食库" }) {
-                Text("🍱",style = MaterialTheme.typography.titleLarge)
+                Glyph(MealGlyph.Bowl)
             }
         }
     }

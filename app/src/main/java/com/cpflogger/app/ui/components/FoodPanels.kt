@@ -13,21 +13,50 @@ import androidx.compose.ui.graphics.StrokeCap
 import androidx.compose.ui.graphics.drawscope.Stroke
 import androidx.compose.ui.semantics.*
 import androidx.compose.ui.unit.dp
+import androidx.compose.ui.platform.LocalDensity
+import androidx.compose.ui.text.*
+import androidx.compose.ui.text.font.FontWeight
+import androidx.compose.ui.unit.em
+import com.cpflogger.app.domain.Target
 import com.cpflogger.app.domain.*
 import com.cpflogger.app.ui.theme.LocalCpfColors
 import java.time.LocalDate
 
 @Composable
-fun EnergyStrip(macros: Macros) {
+fun EnergyStrip(macros: Macros, target: Target? = null) {
     val parts = shares(macros.energy)
     if (parts.isEmpty()) return
     val c = LocalCpfColors.current
     Column(verticalArrangement = Arrangement.spacedBy(6.dp)) {
         EnergyShareBar(macros)
-        FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
-            parts.forEachIndexed { i, part ->
-                Text("${NUTRIENT_LABELS[i]} $part%", color = listOf(c.carbsDeep,c.proteinDeep,c.fatDeep)[i],
-                    style = MaterialTheme.typography.labelLarge)
+        BoxWithConstraints(Modifier.fillMaxWidth()) {
+            val targets = target?.energyShares.orEmpty()
+            val compact = targets.isNotEmpty() && maxWidth < 322.dp * LocalDensity.current.fontScale
+            val scheme = MaterialTheme.colorScheme
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
+                parts.forEachIndexed { index, part ->
+                    val delta = targets.getOrNull(index)?.let { part - it }
+                    val label = NUTRIENT_LABELS[index]
+                    val color = listOf(c.carbsDeep,c.proteinDeep,c.fatDeep)[index]
+                    val description = when {
+                        delta == null -> ""
+                        delta > 0 -> "，比目标高 $delta 个百分点"
+                        delta < 0 -> "，比目标低 ${-delta} 个百分点"
+                        else -> "，与目标一致"
+                    }
+                    Text(buildAnnotatedString {
+                        append(label)
+                        append(if (compact) "\n" else " ")
+                        append("$part%")
+                        if (delta != null && delta != 0) {
+                            withStyle(SpanStyle(color = if (delta > 0) c.overTarget else scheme.primary,
+                                fontSize = 0.86.em,fontWeight = FontWeight.Bold)) {
+                                append(if (delta > 0) " +$delta%" else " $delta%")
+                            }
+                        }
+                    },color = color,style = if (compact) MaterialTheme.typography.labelMedium else MaterialTheme.typography.labelLarge,
+                        modifier = Modifier.clearAndSetSemantics { contentDescription = "$label $part%$description" })
+                }
             }
         }
     }

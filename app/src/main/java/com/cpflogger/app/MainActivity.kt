@@ -329,7 +329,7 @@ private fun CpfAppRoot(
         if (libraryOpen && day != null) LibrarySheet(state,model,libraryFocus,readClipboardOnce,
             copy = { writeClipboard("饮食库",it) }, dismiss = { libraryOpen = false },
             insert = { libraryOpen = false; commitMealWithUndo(day,it) },
-            pin = { context.pin("library",it) }, proposal = libraryProposal,
+            proposal = libraryProposal,
             ai = if (ai) { item ->
                 libraryOpen = false; newChat("帮我改餐，",listOf(Citation(item.food.note,item.food.input()))); session.menu = item
             } else null)
@@ -340,7 +340,7 @@ private fun CpfAppRoot(
             if (intent.action == Intent.ACTION_MAIN) return@LaunchedEffect
             activeSheet = ActiveSheet.NONE; libraryOpen = false
             handleEntry(intent,model,state,::textRecord,{ newChat(); if (ai) camera() },{ id -> openLibrary(id) },
-                { aiSettings = true },{ target,meal -> commitMealWithUndo(target,meal) },{ showFeedback(it) })
+                { aiSettings = true },{ showFeedback(it) })
         }
         Scaffold(
             snackbarHost = { SnackbarHost(snackHost) },

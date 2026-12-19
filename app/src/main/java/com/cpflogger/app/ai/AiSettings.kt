@@ -120,7 +120,7 @@ fun AiSettings(model: DayModel, dismiss: () -> Unit) {
                 result = runCatching { withContext(Dispatchers.IO) {
                     model.journal.clearPhotos()
                     File(context.cacheDir,"meal-drafts").deleteRecursively()
-                    context.cameraFile().delete()
+                    File(context.cacheDir,"camera").deleteRecursively()
                 }; model.refreshAll(); "已清理餐照" }.getOrDefault("清理未完成，请重试")
             }
         }) { Text("清理") } })
