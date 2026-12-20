@@ -39,6 +39,8 @@ import androidx.compose.ui.input.pointer.pointerInput
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun StatsScreen(
+    today: LocalDate,
+    foods: List<FoodProfile>,
     day: Day?,
     onAnalyze: ((LocalDate, LocalDate) -> Unit)? = null,
     summaries: List<DaySummary>,
@@ -71,7 +73,7 @@ fun StatsScreen(
                 1 -> {
                     var rolling by rememberSaveable { mutableStateOf(false) }
                     var offset by rememberSaveable { mutableLongStateOf(0L) }
-                    val end = if (rolling) LocalDate.now() else weekEndingOn(day?.date ?: LocalDate.now()).plusWeeks(offset)
+                    val end = if (rolling) today else weekEndingOn(day?.date ?: today).plusWeeks(offset)
                     val dates = (6 downTo 0).map { end.minusDays(it.toLong()) }
                     FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                         FilterChip(!rolling, { rolling = false }, { Text("自然周") })
@@ -81,8 +83,8 @@ fun StatsScreen(
                             TextButton({ offset++ }) { Text("下周 ›") }
                         }
                     }
-                    val fmt = DateTimeFormatter.ofPattern("M/d")
-                    CoverageWeek(dates,summaryMap,onSelectDate,onAnalyze?.let { { it(dates.first(),end) } })
+                    val fmt = DateTimeFormatter.ofPattern(if (dates.first().year == end.year) "M/d" else "yyyy/M/d")
+                    CoverageWeek(dates,summaryMap,onSelectDate,onAnalyze?.let { { it(dates.first(),end) } }, foods)
                     RangeTrendCard("${dates.first().format(fmt)} – ${end.format(fmt)}", dates,summaryMap,onSelectDate)
                 }
                 2 -> {
@@ -247,7 +249,11 @@ private fun DayDetailCharts(day: Day?) {
             modifier = Modifier.fillMaxWidth(),
         ) {
             Text(
-                text = "所选日期（${day?.date ?: LocalDate.now()}）还没有餐次记录。",
+                text = if (day != null && day.intakes.isNotEmpty()) {
+                    val known = day.intakes.mapNotNull { it.item.cpf }
+                    "${day.date.withWeekday()} · 仅补剂 ${day.intakes.size} 次\n" +
+                        (if (known.isEmpty()) "没有标注碳蛋脂" else "已知摄入 ${day.total.kcal.display(0)} kcal") + "，不计入记餐日均值。"
+                } else "所选日期（${(day?.date ?: LocalDate.now()).withWeekday()}）还没有餐次记录。",
                 style = MaterialTheme.typography.bodyMedium,
                 modifier = Modifier.padding(18.dp),
             )
@@ -256,7 +262,7 @@ private fun DayDetailCharts(day: Day?) {
     }
 
     var selectedMealId by rememberSaveable(day.date.toString()) { mutableStateOf(day.meals.first().id.toString()) }
-    val chartPoints = remember(day.meals) { day.mealChartPoints() }
+    val chartPoints = remember(day.date, day.meals, day.intakes) { day.mealChartPoints() }
     val mealSlotWidth = 88.dp * LocalDensity.current.fontScale.coerceAtLeast(1f)
 
     Surface(
@@ -265,7 +271,7 @@ private fun DayDetailCharts(day: Day?) {
         modifier = Modifier.fillMaxWidth(),
     ) {
         Column(Modifier.padding(16.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
-            Text("${day.date} · ${day.meals.size} 餐", style = MaterialTheme.typography.titleMedium)
+            Text("${day.date.withWeekday()} · ${day.meals.size} 餐", style = MaterialTheme.typography.titleMedium)
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween,
                 verticalArrangement = Arrangement.spacedBy(10.dp)) {
                 StatValue("已摄入", "${day.total.kcal.display(0)} kcal")
@@ -280,6 +286,10 @@ private fun DayDetailCharts(day: Day?) {
             if (day.dailyScores.isNotEmpty()) ScoreRow(day.dailyScores, showNumber = false)
             HorizontalDivider(color = MaterialTheme.colorScheme.outlineVariant)
             Text("每餐热量与累计摄入", style = MaterialTheme.typography.titleMedium)
+            if (day.intakes.isNotEmpty()) {
+                val later = day.total.kcal - chartPoints.last().cumulativeKcal
+                Text("折线包含各餐时已服用的补剂" + if (later.signum() > 0) "，末餐后另有 ${later.display(0)} kcal" else "", style = MaterialTheme.typography.bodySmall)
+            }
             // Cumulative line by meal time + stacked bars per meal
             val primaryColor = MaterialTheme.colorScheme.onSurface
             val axisBase = day.total.kcal.coerceAtLeast(BigDecimal.ONE)
@@ -348,7 +358,7 @@ private fun DayDetailCharts(day: Day?) {
                     FilterChip(
                         selected = selectedMealId == point.meal.id.toString(),
                         onClick = { selectedMealId = point.meal.id.toString() },
-                        label = { Text(point.meal.time.toString()) },
+                        label = { Text((if (point.meal.actualDate?.isAfter(day.date) == true) "次日 " else "") + point.meal.time) },
                         modifier = Modifier.width(mealSlotWidth - 4.dp),
                     )
                 }

@@ -24,7 +24,7 @@ val Day.needsAttention get() = meals.size >= 2 && (hints.isNotEmpty() || lowSour
 fun NutritionDashboard(day: Day, analyze: (() -> Unit)?) {
     val scheme = MaterialTheme.colorScheme
     val ext = LocalCpfColors.current
-    val extras = day.meals.map { it.extras }
+    val extras = day.foods.filter { it.ratio.signum() > 0 }.map { item -> Parsed(Macros.ZERO, "", item.base.extras).portion(item.ratio).extras }
     var selected by remember { mutableStateOf<MealMetric?>(null) }
     Column(Modifier.fillMaxWidth().clip(RoundedCornerShape(20.dp)).background(Brush.linearGradient(listOf(scheme.primaryContainer.copy(alpha = .52f),scheme.surfaceContainerLow))).padding(12.dp),verticalArrangement = Arrangement.spacedBy(6.dp)) {
         Row(verticalAlignment = Alignment.CenterVertically) {
@@ -33,8 +33,7 @@ fun NutritionDashboard(day: Day, analyze: (() -> Unit)?) {
         }
         Row(Modifier.fillMaxWidth()) {
             MealMetric.entries.forEachIndexed { index, metric ->
-                val values = extras.mapNotNull { it.scores[metric] }.map { if (metric == MealMetric.SALT) 5-it else it }
-                val score = if (values.isEmpty()) null else values.sum().toBigDecimal().divide(values.size.toBigDecimal(),1,RoundingMode.HALF_UP)
+                val score = day.dailyScores[metric]?.let { if (metric == MealMetric.SALT) 5-it else it }?.toBigDecimal()
                 val color = listOf(ext.carbsDeep,scheme.primary,scheme.tertiary)[index]
                 val progress by animateFloatAsState((score?.toFloat() ?: 0f)/5f)
                 Column(Modifier.weight(1f).clickable { selected = metric },horizontalAlignment = Alignment.CenterHorizontally) {
@@ -46,11 +45,19 @@ fun NutritionDashboard(day: Day, analyze: (() -> Unit)?) {
                         }
                         Text(score?.display() ?: "—",color = color,style = MaterialTheme.typography.titleMedium)
                     }
-                    Text(if (metric == MealMetric.SALT) "控盐" else metric.label,style = MaterialTheme.typography.labelLarge)
+                    Text(when (metric) { MealMetric.SALT -> "控盐"; MealMetric.AMINO -> "蛋白质量"; else -> metric.label },style = MaterialTheme.typography.labelLarge)
                 }
             }
         }
-        SourcePanel(day.sources,daily = true,suggest = day.meals.size >= 2)
+        var combined by remember(day.date) { mutableStateOf(false) }
+        if (day.supplementSources.isNotEmpty()) {
+            Row(verticalAlignment = Alignment.CenterVertically) {
+                Text("补剂另含 ${day.supplementSources.covered()} 种来源", Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                FilterChip(combined, { combined = !combined }, { Text("综合来源") })
+            }
+        }
+        val sources = if (combined) (day.sources.keys + day.supplementSources.keys).associateWith { maxOf(day.sources[it] ?: 0, day.supplementSources[it] ?: 0) } else day.sources
+        SourcePanel(sources,daily = true,suggest = !combined && day.meals.size >= 2,day = day)
         if (day.hints.isNotEmpty()) VitaminHintRow(day.hints)
         val amounts = listOf("纤维" to extras.mapNotNull { it.fiberG },"盐" to extras.mapNotNull { it.saltG },"油" to extras.mapNotNull { it.oilG })
             .filter { it.second.isNotEmpty() }.joinToString("  ·  ") { (label,values) -> "$label ${values.sumOf { it }.display()} g" }
@@ -59,9 +66,13 @@ fun NutritionDashboard(day: Day, analyze: (() -> Unit)?) {
     selected?.let { metric ->
         AlertDialog(onDismissRequest = { selected = null }, title = { Text(if (metric == MealMetric.SALT) "控盐" else metric.label) },text = {
             Column(Modifier.verticalScroll(rememberScrollState()),verticalArrangement = Arrangement.spacedBy(8.dp)) {
-                Text("满分 5 分，按有评分的餐次平均。未记录不计分。" + if (metric == MealMetric.SALT) "控盐分 = 5 − 盐量评分。" else "")
+                Text(when (metric) {
+                    MealMetric.FIBER -> "按实吃份量合计纤维或来源评分。未评估不计分。"
+                    MealMetric.SALT -> "按实吃份量合计盐、钠或盐量评分，控盐分越高，记录中的盐越少。"
+                    MealMetric.AMINO -> "按蛋白克数加权估计来源质量，不代表氨基酸实测。"
+                })
                 day.meals.forEach { meal ->
-                    val score = meal.extras.scores[metric]?.let { if (metric == MealMetric.SALT) 5-it else it }
+                    val score = meal.items.assessDay()[metric]?.let { if (metric == MealMetric.SALT) 5-it else it }
                     Text("${meal.time}  ${meal.note}  ·  ${score ?: "—"}")
                     if (metric == MealMetric.AMINO && meal.extras.aminoAcids.isNotBlank()) Text(meal.extras.aminoAcids)
                 }

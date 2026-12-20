@@ -34,6 +34,7 @@
                 <category android:name="android.intent.category.DEFAULT" />
                 <data android:mimeType="image/*" />
                 <data android:mimeType="text/*" />
+                <data android:mimeType="application/markdown" />
             </intent-filter>
         </activity>
     </application>

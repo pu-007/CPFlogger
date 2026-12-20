@@ -23,7 +23,7 @@ class AssistantTest {
     private val note = "\n秘密笔记\r\n---\n- 私人备注\n"
     private val skills by lazy {
         val folder = listOf(File("../skills/builtin"), File("skills/builtin")).first(File::isDirectory)
-        folder.listFiles()!!.filter(File::isDirectory).map { File(it,"SKILL.md").readLines() }
+        folder.listFiles()!!.map { File(it,"SKILL.md") }.filter(File::isFile).map { it.readLines() }
     }
     private fun seed() {
         val target = Target.fromRatio(2000.toBigDecimal(),Macros(listOf(50,30,20).map(Int::toBigDecimal)))
@@ -32,7 +32,7 @@ class AssistantTest {
         memory.remember("忌口与限制",listOf("不吃花生"))
     }
     private fun context(options: AiOptions = AiOptions()) = AssistantContext(journal,
-        AppUiState(selectedDate = date, day = journal.load(date),summaries = journal.listDaySummaries(),library = journal.library()),
+        AppUiState(selectedDate = date, day = journal.load(date),summaries = journal.listDaySummaries(),library = journal.library(), foods = journal.foods()),
         options,memory,skills) { listOf(Citation("指南","章节 $it")) }
 
     @Test fun cardioIsIndependentOfPlanAndRoundTrips() {
@@ -68,7 +68,7 @@ class AssistantTest {
     }
 
     @Test fun onlyRelevantSkillsSelected() {
-        assertEquals(13,skills.size)
+        assertEquals(15,skills.size)
         skills.forEach { lines ->
             assertTrue(lines.first().startsWith("# "))
             assertTrue(lines[1].split('|').all { it.isNotBlank() })
@@ -78,6 +78,20 @@ class AssistantTest {
         }
         assertTrue(matchingSkills(skills,"你好").isEmpty())
         assertTrue("多角度" in context().build("",emptyList(),true).first)
+    }
+
+    @Test fun disabledToolsGiveOnlyTextAdviceEvenForPhotosAndTwoMealRecommendations() {
+        val question = "估算这餐，推荐健康版和放纵版，整理饮食库，记住我的喜好"
+        val assistant = context(AiOptions(service = Service(tools = false)))
+        val (instructions, input) = assistant.build(question, listOf(Citation("包装", "每包 60 克")), true)
+        assertTrue("每包 60 克" in input)
+        assertTrue("文字建议" in instructions && "手动操作" in instructions && "分清生重" in instructions)
+        for (rule in cardTools.keys + listOf("match_food", "library_review", "range", "portion", "preview", "操作流程",
+            "提出记忆", "修改 日期", "60/30/10", "框内只有一行", "候选独占一行")) {
+            assertFalse(rule, rule in instructions)
+        }
+        val enabled = context().build(question, emptyList(), true).first
+        assertTrue("preview_meal" in enabled && "library_review" in enabled && "修改 日期" in enabled)
     }
 
     @Test fun explicitOnlyNeverIncludesUnselectedPersonalData() {
@@ -116,6 +130,21 @@ class AssistantTest {
         assertNull(rangeQuery("91d",date,true))
         assertNull(rangeQuery("2026-12-19/2026-12-18",date,true))
         assertEquals(date.minusDays(5)..date,rangeQuery("本周",date,false))
+    }
+
+    @Test fun repeatedReferencesDoNotReplaceMealsOrSpendTheBudgetTwice() {
+        seed()
+        val originalDay = journal.load(date).citation()
+        val another = Citation(originalDay.label,"另一份同名资料")
+        val tail = Citation("附件","末尾资料")
+        val refs = listOf(originalDay,another,tail)
+        val budget = refs.sumOf { it.content.length + it.label.length + 4 } + 4
+        val assistant = context(AiOptions(access = "仅手动引用",limit = budget))
+        val input = assistant.build("核对",listOf(originalDay,originalDay,another,tail),false).second
+        assertEquals(3,assistant.used.size)
+        assertEquals(refs.map { it.content },assistant.used.values.map { it.content })
+        assistant.used.values.forEach { assertTrue("【${it.label}】\n${it.content}" in input) }
+        assertTrue(journal.proposals("删除 $date ${meal.id}",date,assistant.used.values.toList()).single() is Proposal.Change)
     }
 
     @Test fun onlyActualVisibleMealsCanBeChanged() {
@@ -210,5 +239,19 @@ class AssistantTest {
         assertFalse("secret" in Service(token = "secret").toString())
         val hint = Exception("401 secret").requestHint()
         assertTrue("API Key" in hint && "secret" !in hint)
+    }
+
+    @Test fun shortcutModesAndSharePermissionsAreIndependent() {
+        assertEquals(listOf("camera","record","chat","weight"),orderedRoutes(true,6,null))
+        assertEquals(listOf("paste","record","stats"),orderedRoutes(false,6,null))
+        assertEquals(listOf("stats","paste"),orderedRoutes(false,2,"stats,stats,camera,paste,weight"))
+        assertTrue(orderedRoutes(true,6,"").isEmpty())
+        assertTrue(orderedRoutes(true,0,null).isEmpty())
+        assertFalse("library" in shortcutRoutes(false) + shortcutRoutes(true))
+        assertTrue(allowedShare("image/jpeg",true,"content","photos"))
+        assertTrue(allowedShare("application/markdown",true,"content","files"))
+        assertFalse(allowedShare("text/plain",false,"content","files"))
+        assertFalse(allowedShare("text/plain",true,"file","files"))
+        assertFalse(allowedShare("application/zip",true,"content","files"))
     }
 }

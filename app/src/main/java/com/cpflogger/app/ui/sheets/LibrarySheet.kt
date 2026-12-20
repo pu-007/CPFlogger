@@ -22,8 +22,17 @@ import java.util.UUID
 @Composable
 fun LibrarySheet(state: AppUiState, model: DayModel, focus: UUID?, read: () -> String, copy: (String) -> Unit,
                  dismiss: () -> Unit, insert: (Meal) -> Unit,
-                 ai: ((LibraryItem) -> Unit)? = null, proposal: Parsed? = null) {
+                 ai: ((LibraryItem) -> Unit)? = null, proposal: Parsed? = null, review: ((FoodProfile?) -> Unit)? = null) {
     val day = state.day ?: return
+    var tab by remember { mutableIntStateOf(if (focus != null || proposal != null) 1 else 0) }
+    val restored = remember(day.date) { model.basket(day.date) }
+    var composing by remember(day.date) { mutableStateOf(restored.isNotEmpty() && focus == null && proposal == null) }
+    var basket by remember(day.date) { mutableStateOf(restored) }
+    var manual by remember { mutableStateOf(false) }
+    var manualText by remember { mutableStateOf("") }
+    SideEffect { if (composing) model.rememberBasket(day.date, basket) }
+    var editingParts by remember { mutableStateOf(false) }
+    var template by remember { mutableStateOf<LibraryItem?>(null) }
     var expanded by remember { mutableStateOf(focus) }
     var query by remember { mutableStateOf("") }
     var mode by remember { mutableStateOf(if (proposal != null) "更新" else "") }
@@ -36,7 +45,9 @@ fun LibrarySheet(state: AppUiState, model: DayModel, focus: UUID?, read: () -> S
     val refs = remember(state.summaries,selected) { state.summaries.filter { selected?.id in it.links }.sortedByDescending { it.date } }
     val total = counts[selected?.id] ?: 0
     fun serve(item: LibraryItem, portions: BigDecimal) {
-        val meal = item.serve(nowTime(),day.factor,portions)
+        val time = nowTime()
+        val meal = item.serve(time,day.factor,portions).copy(actualDate = day.date.actualDay(time,state.preferences.dayBoundary).takeUnless { it == day.date })
+        if (composing) { basket += meal.items; return }
         if (state.isToday) insert(meal) else pending = meal
     }
     fun paste() {
@@ -47,15 +58,45 @@ fun LibrarySheet(state: AppUiState, model: DayModel, focus: UUID?, read: () -> S
         Column(Modifier.fillMaxWidth().padding(horizontal = 18.dp).padding(bottom = 18.dp).imePadding()) {
             Row(verticalAlignment = Alignment.CenterVertically) {
                 Text("我的饮食库",Modifier.weight(1f),style = MaterialTheme.typography.titleLarge)
-                TextButton({ draft = ""; mode = "快速录入" }) { ActionLabel(MealGlyph.Add,"快速录入") }
+                if (review != null && !composing) IconButton({ review(null) }, Modifier.semantics { contentDescription = "整理饮食库" }) {
+                    Glyph(MealGlyph.Magic, MaterialTheme.colorScheme.tertiary)
+                }
+                if (tab != 2) TextButton({
+                    if (composing) { basket = emptyList(); model.rememberBasket(day.date, emptyList()) }
+                    else basket = model.basket(day.date)
+                    composing = !composing
+                }) { ActionLabel(MealGlyph.Bowl, if (composing) "清空" else "组餐") }
+                TextButton({ draft = ""; mode = if (tab == 1) "快速录入" else "新档案" }) { ActionLabel(MealGlyph.Add,"录入") }
             }
-            if (state.library.size >= 5) OutlinedTextField(query,{ query = it },placeholder = { Text("搜索菜名或食材") },modifier = Modifier.fillMaxWidth(),singleLine = true)
-            if (state.library.isEmpty()) Text("展开餐卡点 ☆ 收藏，或点快速录入添加整餐。",Modifier.padding(vertical = 20.dp))
+            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                listOf("常吃食物", "我的整餐", "补剂").forEachIndexed { index, text ->
+                    FilterChip(tab == index, { tab = index; query = ""; mode = "" }, label = { Text(text) }, enabled = !composing || index != 2)
+                }
+            }
+            if (state.library.size + state.foods.size >= 5) OutlinedTextField(query,{ query = it },placeholder = { Text("搜索名称、别名或食材") },modifier = Modifier.fillMaxWidth(),singleLine = true)
+            if (composing) {
+                Row(verticalAlignment = Alignment.CenterVertically, horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    TextButton({ manual = true }) { ActionLabel(MealGlyph.Edit, "手填") }
+                    FilledTonalButton({ if (basket.isEmpty()) manual = true else editingParts = true }, Modifier.weight(1f)) {
+                        Text(if (basket.isEmpty()) "添加第一项" else "查看 ${basket.size} 项 · ${basket.totalCpf().kcal.display(0)} kcal")
+                    }
+                }
+            }
+            if (tab != 1) {
+                ProfileList(state, model, tab == 2, query, mode == "新档案", { mode = "" }, dismiss, review) { item ->
+                    if (composing) basket += item else {
+                        basket = listOf(item)
+                        editingParts = true
+                    }
+                }
+                return@Column
+            }
+            if (state.library.isEmpty()) Text("展开餐卡点 ☆ 收藏，或点录入添加整餐。",Modifier.padding(vertical = 20.dp))
             if (message.isNotEmpty()) Text(message,color = MaterialTheme.colorScheme.primary)
             val sorted = state.library.sortedWith(compareByDescending<LibraryItem> { it.id == focus }
                 .thenByDescending { item -> state.summaries.lastOrNull { item.id in it.links }?.date }.thenByDescending { it.added })
             LazyColumn(verticalArrangement = Arrangement.spacedBy(10.dp), contentPadding = PaddingValues(vertical = 12.dp)) {
-                items(sorted.filter { it.food.input().contains(query,true) },key = { it.id.toString() }) { item ->
+                items(sorted.filter { it.food.input().contains(query,true) || it.aliases.any { name -> name.contains(query, true) } },key = { it.id.toString() }) { item ->
                     Surface(shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.surface) {
                         Column(Modifier.padding(14.dp),verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically) {
@@ -85,7 +126,7 @@ fun LibrarySheet(state: AppUiState, model: DayModel, focus: UUID?, read: () -> S
                                         message = "已复制改餐提示词"
                                     })
                                     if (ai == null) add(MealAction(MealGlyph.Paste,"粘贴更新","更新") { paste(); mode = "更新" })
-                                    add(MealAction(MealGlyph.Edit,"编辑") { draft = item.food.input(); mode = "编辑" })
+                                    add(MealAction(MealGlyph.Edit,"编辑") { template = item; editingParts = true })
                                     add(MealAction(MealGlyph.Copy,"复制") { copy(item.food.input()); message = "已复制本餐" })
                                     add(MealAction(MealGlyph.Delete,"删除") { mode = "删除" })
                                 })
@@ -96,9 +137,36 @@ fun LibrarySheet(state: AppUiState, model: DayModel, focus: UUID?, read: () -> S
             }
         }
     }
-    pending?.let { meal -> MealClockTimePickerDialog(title = "补记 ${day.date}",initialTime = LocalTime.NOON,
-        onDismiss = { pending = null },onConfirm = { insert(meal.copy(time = it)) }) }
-    if (mode.isEmpty()) return
+    if (manual) {
+        val food = parseMeal(manualText)
+        AlertDialog(onDismissRequest = { manual = false }, title = { Text("本餐食物") }, text = {
+            Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+                EntryField(manualText, "例如 8/12/2 #手撕素肉") { manualText = it }
+                Text(food?.let { "${it.raw.kcal.display(0)} kcal · 仅加入这次组餐" } ?: "填碳水、蛋白质、脂肪克数和名称", style = MaterialTheme.typography.bodySmall)
+            }
+        }, confirmButton = { Button({
+            basket += FoodItem.single(requireNotNull(food)); manualText = ""; manual = false
+        }, enabled = food != null) { Text("加入") } }, dismissButton = { TextButton({ manual = false }) { Text("返回") } })
+    }
+    if (editingParts) {
+        val oldTemplate = template
+        val parts = oldTemplate?.items ?: basket
+        val initial = remember(parts) { Meal(parts.totalCpf(), oldTemplate?.food?.note ?: parts.joinToString(" + ") { it.name }, nowTime(), day.factor, items = parts).composed(parts) }
+        CompositionDialog(initial, state, oldTemplate != null, { editingParts = false; template = null }, onPartsChanged = { parts ->
+            if (composing && oldTemplate == null) basket = parts
+        }) { result ->
+            if (oldTemplate == null) {
+                if (composing) model.rememberBasket(day.date, result.items)
+                insert(result)
+            } else model.changeLibrary(oldTemplate, oldTemplate.copy(food = result.content(), items = result.items)) {
+                editingParts = false; template = null; message = "已更新模板，过去的餐次保持原样"
+            }
+        }
+    }
+    pending?.let { meal -> MealClockTimePickerDialog(title = "补记 ${day.date.withWeekday()}",initialTime = LocalTime.NOON,
+        onDismiss = { pending = null },onConfirm = { time -> insert(meal.copy(time = time, slot = MealSlot.suggest(time),
+            actualDate = day.date.actualDay(time, state.preferences.dayBoundary).takeUnless { it == day.date })) }) }
+    if (mode.isEmpty() || mode == "新档案") return
     val old = selected.takeUnless { mode == "快速录入" }
     var grams by remember(mode,old) { mutableStateOf(old?.food?.raw?.input()?.split('/').orEmpty()) }
     var name by remember(mode,old) { mutableStateOf(old?.food?.note.orEmpty()) }
@@ -109,7 +177,7 @@ fun LibrarySheet(state: AppUiState, model: DayModel, focus: UUID?, read: () -> S
     val amount = decimal(count)?.takeIf { it.signum() > 0 && it <= 100.toBigDecimal() }
     fun save(asNew: Boolean) {
         val prior = if (asNew) null else old
-        val next = if (mode == "删除") null else prior?.copy(food = parsed!!) ?: LibraryItem(food = parsed!!)
+        val next = if (mode == "删除") null else prior?.replace(parsed!!) ?: LibraryItem(food = parsed!!)
         model.changeLibrary(prior,next) {
             mode = ""; expanded = next?.id; message = if (next == null) "已解除关联，日记已保留" else "已保存"
         }
@@ -122,7 +190,7 @@ fun LibrarySheet(state: AppUiState, model: DayModel, focus: UUID?, read: () -> S
                     OutlinedTextField(count,{ count = it },label = { Text("自定义份数") })
                 }
                 "关联记录" -> if (refs.isEmpty()) Text("还没有记录") else refs.forEach { ref ->
-                    TextButton({ dismiss(); model.openDate(ref.date) }) { Text("${ref.date} · ${ref.links.count { it == old?.id }} 次") }
+                    TextButton({ dismiss(); model.openDate(ref.date) }) { Text("${ref.date.withWeekday()} · ${ref.links.count { it == old?.id }} 次") }
                 }
                 "删除" -> Text("从饮食库移除「${old?.food?.note}」？保留全部 $total 条用餐记录。")
                 else -> {
@@ -142,7 +210,7 @@ fun LibrarySheet(state: AppUiState, model: DayModel, focus: UUID?, read: () -> S
                     if (parsed == null) Text(if (mode == "编辑") "请检查三项克数和营养评分" else "请粘贴完整记录，例如 60/30/10 #牛肉饭")
                     else if (old != null) {
                         Text("${old.food.note} → ${parsed.note}\n${old.food.raw.kcal.display(0)} → ${parsed.raw.kcal.display(0)} kcal\n${old.food.raw.displaySlash()} → ${parsed.raw.displaySlash()} g")
-                        Text("同步修改 $total 条记录，涉及 ${refs.size} 天",color = MaterialTheme.colorScheme.tertiary)
+                        Text("仅更新模板，已记的 $total 餐保持原样",color = MaterialTheme.colorScheme.tertiary)
                         TextButton({ save(true) },enabled = !state.busy) { Text("另存为新餐") }
                     } else Text("仅加入饮食库，暂不记入日记。")
                 }

@@ -6,6 +6,8 @@ import java.math.RoundingMode.HALF_UP
 import java.time.LocalDate
 import java.time.LocalTime
 import java.time.ZoneId
+import java.time.ZoneOffset
+import java.time.ZonedDateTime
 import java.util.UUID
 
 private val ENERGY_WEIGHTS = listOf(4, 4, 9).map(Int::toBigDecimal)
@@ -250,13 +252,21 @@ data class Meal(
     val libraryId: UUID? = null,
     val servings: BigDecimal = BigDecimal.ONE,
     val photos: List<UUID> = emptyList(),
+    val items: List<FoodItem> = listOf(FoodItem.single(Parsed(raw, note, extras), UUID.nameUUIDFromBytes("$id:0".toByteArray()))),
+    val actualDate: LocalDate? = null,
+    val offset: ZoneOffset? = null,
+    val slot: MealSlot = MealSlot.suggest(time),
+    val training: TrainingTag = TrainingTag.NONE,
 ) {
     init {
         require(servings.signum() > 0)
+        require(raw.input() == items.totalCpf().input()) { "餐次合计与明细不符" }
         require(factor.signum() > 0) { "修正系数必须大于零" }
     }
 
     val adjusted: Macros = raw.scale(factor)
+
+    fun at(dietDate: LocalDate): ZonedDateTime = ZonedDateTime.ofLocal((actualDate ?: dietDate).atTime(time), zone, offset)
 
     fun toEditableInput(): String = buildString {
         append(raw.input())
@@ -280,25 +290,50 @@ data class Day(
     val energyEstimate: EnergyEstimate? = null,
     val weeklyCardioReview: WeeklyCardioReview? = null,
     val cardio: List<CardioEntry> = emptyList(),
+    val intakes: List<Intake> = emptyList(),
+    val skipped: Set<MealSlot> = emptySet(),
 ) {
-    val total: Macros = meals.fold(Macros.ZERO) { sum, meal -> sum + meal.adjusted }
+    init {
+        require(meals.distinctBy { it.id }.size == meals.size && intakes.distinctBy { it.id }.size == intakes.size) { "记录编号重复" }
+        require(intakes.all { intake -> intake.mealId == null || meals.any { it.id == intake.mealId } }) { "找不到随餐记录" }
+        require(skipped.all { slotState(it) == SlotState.SKIPPED }) { "该时段已有餐次" }
+    }
 
-    val sources by lazy {
-        meals.flatMap { it.extras.sources.entries }.groupBy { it.key }.mapValues { (_, entries) ->
-            entries.sumOf { it.value }.coerceAtMost(3)
+    fun slotState(slot: MealSlot) = when {
+        meals.any { it.slot == slot } -> SlotState.EATEN
+        slot in setOf(MealSlot.BREAKFAST, MealSlot.LUNCH) && meals.any { it.slot == MealSlot.BRUNCH } -> SlotState.COMBINED
+        slot in skipped -> SlotState.SKIPPED
+        else -> SlotState.UNKNOWN
+    }
+
+    fun removeMeal(id: UUID) = copy(meals = meals.filterNot { it.id == id },
+        intakes = intakes.map { if (it.mealId == id) it.copy(mealId = null) else it })
+
+    fun putIntake(value: Intake) = copy(intakes = intakes.filterNot { it.id == value.id } + value)
+
+    val total: Macros = meals.fold(Macros.ZERO) { sum, meal -> sum + meal.adjusted } +
+        intakes.fold(Macros.ZERO) { sum, intake -> sum + (intake.item.cpf ?: Macros.ZERO) }
+
+    val foods by lazy { meals.flatMap { it.items } }
+    val sources by lazy { foods.coverage() }
+    val supplementSources by lazy {
+        val parts = intakes.map { it.item }.filter { it.eaten.signum() > 0 }
+        val result = parts.coverage().toMutableMap()
+        parts.forEach { part ->
+            part.base.label.forEach { (key, value) ->
+                val nutrient = key.trim().removePrefix("维生素").removePrefix("维").uppercase()
+                val quantity = Regex("^([0-9]+(?:\\.[0-9]+)?)\\s*(?:mg|μg|µg|ug|g|IU|毫克|微克)$", RegexOption.IGNORE_CASE)
+                    .matchEntire(value.trim())?.groupValues?.get(1)?.toBigDecimalOrNull()
+                if (nutrient in foodSources && quantity != null && quantity.signum() > 0) result.putIfAbsent(nutrient, 1)
+            }
         }
+        result.toMap()
     }
-    val dailyScores: Map<MealMetric, Int> by lazy {
-        MealMetric.entries.mapNotNull { metric ->
-            val scores = meals.mapNotNull { it.extras.scores[metric] }
-            if (scores.isEmpty()) null else metric to scores.sum().toBigDecimal()
-                .divide(scores.size.toBigDecimal(), 0, HALF_UP).toInt()
-        }.toMap()
-    }
+    val dailyScores by lazy { foods.assessDay() }
 
     fun put(meal: Meal): Day = copy(
         meals = (meals.filterNot { it.id == meal.id } + meal).sortedWith(
-            compareBy<Meal> { it.time }.thenBy { it.id.toString() }
+            compareBy<Meal> { it.at(date).toInstant() }.thenBy { it.id.toString() }
         )
     )
 
@@ -328,6 +363,8 @@ data class DaySummary(
     val cardio: List<CardioEntry> = emptyList(),
     val sources: Map<String,Int> = emptyMap(),
     val links: List<UUID> = emptyList(),
+    val supplementSources: Map<String, Int> = emptyMap(),
+    val intakeCount: Int = 0,
 )
 
 data class PlanEntry(
@@ -405,6 +442,8 @@ data class UserPreferences(
     val applyQuotaInReference: Boolean = true,
     val onboardingDismissed: Boolean = false,
     val themeMode: ThemeMode = ThemeMode.SYSTEM,
+    val dayBoundary: LocalTime = LocalTime.MIDNIGHT,
+    val guidance: Guidance = Guidance.MODERATE,
 )
 
 // Largest remainder rounding keeps a three-part energy bar at exactly 100%.

@@ -42,12 +42,20 @@ fun Parsed.toMeal(time: LocalTime, factor: BigDecimal) = Meal(raw, note, time, f
 fun Parsed.input() = toMeal(LocalTime.NOON, BigDecimal.ONE).toEditableInput()
 fun Meal.content() = Parsed(raw, note, extras)
 fun Meal.sameRecord(other: Meal?) = other != null && id == other.id && time == other.time && zone == other.zone &&
+    actualDate == other.actualDate && offset == other.offset && slot == other.slot && training == other.training && items == other.items &&
     factor.compareTo(other.factor) == 0 && isExactWeight == other.isExactWeight && libraryId == other.libraryId &&
     servings.compareTo(other.servings) == 0 && photos == other.photos && toEditableInput() == other.toEditableInput()
 fun Meal.editContent(next: Parsed) = copy(raw = next.raw, note = next.note, extras = next.extras,
+    items = if (raw.input() == next.raw.input() && extras == next.extras) items else listOf(FoodItem.single(next)),
     libraryId = null, servings = BigDecimal.ONE)
 
-data class LibraryItem(val id: UUID = UUID.randomUUID(), val food: Parsed, val added: Long = System.currentTimeMillis()) {
-    fun serve(time: LocalTime, factor: BigDecimal, count: BigDecimal = BigDecimal.ONE) =
-        food.portion(count).toMeal(time, factor).copy(libraryId = id, servings = count)
+data class LibraryItem(val id: UUID = UUID.randomUUID(), val food: Parsed, val added: Long = System.currentTimeMillis(),
+    val items: List<FoodItem> = listOf(FoodItem.single(food)), val aliases: Set<String> = emptySet()) {
+    init { require(items.totalCpf().input() == food.raw.input()) }
+    fun serve(time: LocalTime, factor: BigDecimal, count: BigDecimal = BigDecimal.ONE): Meal {
+        require(count.signum() > 0)
+        return food.toMeal(time, factor).composed(items.map { it.portion(count) }).copy(libraryId = id, servings = count)
+    }
+
+    fun replace(next: Parsed) = copy(food = next, items = listOf(FoodItem.single(next)))
 }

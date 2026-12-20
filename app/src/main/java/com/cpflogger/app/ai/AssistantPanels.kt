@@ -86,16 +86,22 @@ fun ReferenceChooser(model: DayModel, state: AppUiState, close: () -> Unit) {
                     }
                     val counts = state.summaries.associate { it.date to it.mealCount }
                     (listOf(d,d.minusDays(1))+counts.keys.sortedDescending()).distinct().filter { query in it.toString() }.take(90).forEach { date ->
-                        Option(date.toString(),"$date   ·   ${counts[date] ?: 0} 餐") { dates(date,date) }
+                        Option(date.withWeekday(),"${date.withWeekday()}   ·   ${counts[date] ?: 0} 餐") { dates(date,date) }
                     }
                 }
                 "单餐" -> state.day?.meals?.forEach { meal ->
                     val label = "${meal.time} ${meal.note} · ${meal.id.toString().take(6)}"
                     Option(label,"${meal.time}  ${meal.note}") { toggle(Citation(label,"$d ${meal.id} ${meal.toEditableInput()}",d,records = mapOf(d to listOf(meal)))) }
                 }
-                "饮食库" -> state.library.forEach { item ->
+                "饮食库" -> {
+                    state.foods.forEach { food ->
+                        val citation = food.citation()
+                        Option(citation.label, "${food.name} · ${food.current.base.specification.ifBlank { food.current.base.evidence.label }}") { toggle(citation) }
+                    }
+                    state.library.forEach { item ->
                     val label = "饮食库 · ${item.food.note} · ${item.id.toString().take(6)}"
-                    Option(label,item.food.note.ifBlank { "未命名餐次" }) { toggle(Citation(label,item.food.input())) }
+                    Option(label,item.food.note.ifBlank { "未命名餐次" }) { toggle(item.citation()) }
+                }
                 }
                 "指南" -> ReferenceCatalog.ALL_SHEETS.forEach { meta -> Option(meta.title) {
                     toggle(Citation(meta.title,model.referenceRepo.readBundledRaw(meta.path),path = meta.path))
@@ -113,7 +119,9 @@ fun ReferenceChooser(model: DayModel, state: AppUiState, close: () -> Unit) {
                 chosen.forEach { ref -> InputChip(true,{ toggle(ref) },{ Text("${ref.label.take(18)} ×") }) }
             }
             if (chosen.sumOf { it.content.length + it.label.length + 4 } > session.options.limit) Text("超过上下文长度，末尾资料将截断",style = MaterialTheme.typography.bodySmall)
-            Button({ session.refs = chosen; close() },Modifier.fillMaxWidth().padding(bottom = 12.dp),enabled = !reading) { Text("确认引用 · ${chosen.size}") }
+            Button({
+                session.selectRefs(chosen); close()
+            },Modifier.fillMaxWidth().padding(bottom = 12.dp),enabled = !reading) { Text("确认引用 · ${chosen.size}") }
         }
     }
 }
@@ -177,33 +185,38 @@ fun ChatHistory(session: AssistantSession,close: () -> Unit) {
 }
 
 @Composable
-fun ProposalCard(text: String,model: DayModel,state: AppUiState,done: () -> Unit) {
-    if (text.lineSequence().none(::isProposalLine)) return
+fun ProposalCard(text: String,model: DayModel,state: AppUiState,done: () -> Unit, saveFact: (Proposal.Fact) -> Unit) {
+    if (!model.assistant.options.service.tools || text.lineSequence().none(::isProposalLine)) return
     val actions by produceState<List<Proposal>?>(null,text,state.selectedDate,model.assistant.used) {
         value = withContext(Dispatchers.IO) { model.journal.proposals(text,state.selectedDate,model.assistant.used) }
     }
     val checked = actions ?: return
+    var excluded by remember(checked) { mutableStateOf(emptySet<Proposal>()) }
+    val selected = checked - excluded
     if (checked.isEmpty()) {
         Text("未修改数据。请引用原餐并检查日期、份量或目标后重试。",color = MaterialTheme.colorScheme.error)
         return
     }
     Surface(shape = RoundedCornerShape(16.dp),color = MaterialTheme.colorScheme.secondaryContainer) {
         Column(Modifier.padding(14.dp)) {
-            Text("确认后生效 · ${checked.size} 项",style = MaterialTheme.typography.titleMedium)
+            Text("确认后生效 · ${selected.size} 项",style = MaterialTheme.typography.titleMedium)
             Column(Modifier.heightIn(max = 260.dp).verticalScroll(rememberScrollState())) {
-            for (action in checked) Text(when (action) {
-                is Proposal.Change -> "${action.date} ${action.before.time} ${action.before.toEditableInput()} → ${action.after?.input() ?: "删除"}" + if (action.before.libraryId != null) "（解除关联）" else ""
+            for (action in checked) Row(verticalAlignment = Alignment.CenterVertically) {
+                if (checked.size > 1) Checkbox(action !in excluded, { keep -> excluded = if (keep) excluded - action else excluded + action })
+                Text(when (action) {
+                is Proposal.Change -> "${action.date.withWeekday()} ${action.before.time} ${action.before.toEditableInput()} → ${action.after?.input() ?: "删除"}" + if (action.before.libraryId != null) "（解除关联）" else ""
                 is Proposal.Goal -> "${state.selectedDate} ${action.target.kcal} kcal · ${action.target.ratioDisplay}" + if (state.isToday) "，同步同阶段同日型默认目标" else "，只改当天"
                 is Proposal.Weight -> "${state.selectedDate} 记录 ${action.body.heightCm} cm · ${action.body.weightKg} kg"
                 is Proposal.Fact -> "${action.category} · ${action.value}"
             })
             }
-            Button({ when (val action = checked.first()) {
-                is Proposal.Change -> model.applyChanges(checked.filterIsInstance<Proposal.Change>(),done)
+            }
+            Button({ when (val action = selected.first()) {
+                is Proposal.Change -> model.applyChanges(selected.filterIsInstance<Proposal.Change>(),done)
                 is Proposal.Goal -> model.saveDayTargetWithBoundary(action.target,done)
                 is Proposal.Weight -> model.recordBodyMeasurement(action.body.heightCm,action.body.weightKg,done)
-                is Proposal.Fact -> { val f = model.assistant.personal; f.remember(action.category,f.memory().getValue(action.category)+action.value); done() }
-            } },enabled = !state.busy) { Text("确认应用") }
+                is Proposal.Fact -> saveFact(action)
+            } },enabled = !state.busy && selected.isNotEmpty()) { Text("确认应用") }
         }
     }
 }

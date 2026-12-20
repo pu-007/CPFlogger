@@ -16,6 +16,11 @@ import com.cpflogger.app.data.ImportSummary
 import com.cpflogger.app.data.Journal
 import com.cpflogger.app.attachment
 import com.cpflogger.app.domain.UserPreferences
+import com.cpflogger.app.domain.Guidance
+import com.cpflogger.app.domain.dietDate
+import com.cpflogger.app.domain.habitsFor
+import com.cpflogger.app.domain.pendingHabit
+import com.cpflogger.app.ai.habitDays
 import android.graphics.BitmapFactory
 import java.io.File
 import java.util.UUID
@@ -182,10 +187,49 @@ class WeightReminderWorker(
     }
 }
 
+class MealReminderWorker(appContext: Context, params: WorkerParameters) : CoroutineWorker(appContext, params) {
+    override suspend fun doWork(): Result {
+        val context = applicationContext
+        val manager = context.getSystemService(NotificationManager::class.java)
+        val options = context.getSharedPreferences("assistant", Context.MODE_PRIVATE)
+        if (!manager.areNotificationsEnabled() || !options.getBoolean("patterns", true)) return Result.success()
+        val now = ZonedDateTime.now()
+        if (now.hour !in 8..21) return Result.success()
+        val journal = Journal(context.filesDir)
+        val prefs = journal.loadPreferences()
+        if (prefs.guidance != Guidance.ACTIVE) return Result.success()
+        val date = now.toLocalDateTime().dietDate(prefs.dayBoundary)
+        if (options.getString("lastMealNotice", null) == date.toString()) return Result.success()
+        val day = journal.load(date)
+        val habits = journal.habitDays(date, 30, true).habitsFor(date, true, day.dayType)
+        val habit = day.pendingHabit(habits, now.toLocalTime(), prefs.guidance, true) ?: return Result.success()
+        val channel = "cpf_meal_review"
+        manager.createNotificationChannel(NotificationChannel(channel, "用餐记录提示", NotificationManager.IMPORTANCE_LOW))
+        val open = Intent(context, MainActivity::class.java).setAction(Intent.ACTION_VIEW).setData(Uri.parse("cpf://day/$date"))
+        val pending = PendingIntent.getActivity(context, 1002, open, PendingIntent.FLAG_UPDATE_CURRENT or PendingIntent.FLAG_IMMUTABLE)
+        val notice = NotificationCompat.Builder(context, channel).setSmallIcon(R.mipmap.ic_launcher_round)
+            .setContentTitle("要补记${habit.slot.label}吗？").setContentText("今天的安排有变化也没关系。")
+            .setContentIntent(pending).setAutoCancel(true).build()
+        if (options.getBoolean("patterns", true) && journal.loadPreferences().guidance == Guidance.ACTIVE) {
+            runCatching { manager.notify(1002, notice) }.onSuccess { options.edit().putString("lastMealNotice", date.toString()).apply() }
+        }
+        return Result.success()
+    }
+}
+
 object ReminderScheduler {
     private const val WORK_NAME = "cpf_weekly_weight_reminder"
 
     fun sync(context: Context, prefs: UserPreferences) {
+        val work = WorkManager.getInstance(context)
+        val learning = context.getSharedPreferences("assistant", Context.MODE_PRIVATE).getBoolean("patterns", true)
+        if (prefs.guidance == Guidance.ACTIVE && learning) {
+            work.enqueueUniquePeriodicWork("cpf_meal_review", ExistingPeriodicWorkPolicy.KEEP,
+                PeriodicWorkRequestBuilder<MealReminderWorker>(45, TimeUnit.MINUTES).build())
+        } else {
+            work.cancelUniqueWork("cpf_meal_review")
+            context.getSystemService(NotificationManager::class.java).cancel(1002)
+        }
         if (!prefs.reminderEnabled) {
             WorkManager.getInstance(context).cancelUniqueWork(WORK_NAME)
         } else {

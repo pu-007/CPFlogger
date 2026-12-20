@@ -29,7 +29,14 @@ data class MealChartPoint(val meal: Meal, val cumulativeKcal: BigDecimal)
 
 fun Day.mealChartPoints(): List<MealChartPoint> {
     var cumulative = BigDecimal.ZERO
-    return meals.sortedWith(compareBy<Meal> { it.time }.thenBy { it.id.toString() }).map { meal ->
+    val supplements = intakes.sortedBy { it.taken.toInstant() }
+    var next = 0
+    val ordered = meals.sortedWith(compareBy<Meal> { it.at(date).toInstant() }.thenBy { it.id.toString() })
+    return ordered.map { meal ->
+        val instant = meal.at(date).toInstant()
+        while (next < supplements.size && supplements[next].taken.toInstant() <= instant) {
+            cumulative += supplements[next++].item.cpf?.kcal ?: BigDecimal.ZERO
+        }
         cumulative += meal.adjusted.kcal
         MealChartPoint(meal, cumulative)
     }

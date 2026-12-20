@@ -194,7 +194,7 @@ fun MealEntryCard(
                     Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically,
                         horizontalArrangement = Arrangement.spacedBy(if (expanded) 6.dp else 12.dp)) {
                         MealTimeButton(meal.time, onQuickEditTime)
-                        Text(meal.note.ifBlank { "未命名餐次" }, style = MaterialTheme.typography.titleMedium,
+                        Text(meal.slot.label + meal.note.takeIf { it.isNotBlank() && it != meal.slot.label }?.let { " · $it" }.orEmpty(), style = MaterialTheme.typography.titleMedium,
                             maxLines = if (expanded) Int.MAX_VALUE else 2, overflow = TextOverflow.Ellipsis,
                             modifier = Modifier.weight(1f))
                         if (expanded) IconButton(onClick = onLibrary,modifier = Modifier.semantics {
@@ -207,11 +207,19 @@ fun MealEntryCard(
                     }
                     if (separateEnergy) Text(energy, style = MaterialTheme.typography.titleSmall)
                     MacroAmounts(meal.adjusted)
+                    if (!expanded && meal.items.size > 1) Text(meal.items.joinToString(" · ") { item ->
+                        item.name + if (item.quantity.compareTo(BigDecimal.ONE) == 0) "" else "×${item.quantity.display()}${item.unit}"
+                    }, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant, maxLines = 1, overflow = TextOverflow.Ellipsis)
                 }
             }
             if (expanded) {
                 HorizontalDivider(color = scheme.outlineVariant)
                 val exact = meal.factor.compareTo(BigDecimal.ONE) == 0
+                meal.actualDate?.let { Text("实际 ${it.withWeekday()} ${meal.time} · ${meal.zone.id}", style = MaterialTheme.typography.bodySmall) }
+                if (!exact) {
+                    val delta = meal.adjusted.kcal - meal.raw.kcal
+                    Text("原始 ${meal.raw.displaySlash()} g · 修正 ${if (delta.signum() > 0) "+" else ""}${delta.display(0)} kcal", style = MaterialTheme.typography.bodySmall)
+                }
                 MealActions(buildList {
                     add(MealAction(MealGlyph.Tag,"改菜名","改名",onQuickEditName))
                     if (!exact || day.factor.compareTo(BigDecimal.ONE) != 0) {
@@ -222,6 +230,20 @@ fun MealEntryCard(
                     add(MealAction(MealGlyph.Delete,"删除",run = onDelete))
                 })
                 com.cpflogger.app.ai.Photos(meal.photos)
+                meal.items.forEach { part ->
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Column(Modifier.weight(1f)) {
+                            Text("${part.name} · ${part.quantity.display()}${part.unit}", style = MaterialTheme.typography.titleSmall)
+                            val details = listOfNotNull(part.base.evidence.label,
+                                part.eaten.takeIf { it < BigDecimal.ONE }?.let { "实吃 ${it.movePointRight(2).display()}%" },
+                                part.reason.takeIf(String::isNotBlank)).joinToString(" · ")
+                            Text(details, style = MaterialTheme.typography.bodySmall, color = scheme.onSurfaceVariant)
+                        }
+                        Text("${part.cpf!!.displaySlash()} g", style = MaterialTheme.typography.bodyMedium)
+                    }
+                }
+                if (meal.training != TrainingTag.NONE) Text(meal.training.label, color = scheme.tertiary)
+                day.intakes.filter { it.mealId == meal.id }.forEach { Text("随餐 · ${it.item.name} ${it.item.quantity.display()}${it.item.unit}") }
                 MealPortions(day, meal)
                 HorizontalDivider(color = scheme.outlineVariant)
                 FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {

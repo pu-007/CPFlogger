@@ -30,6 +30,7 @@ import java.time.LocalTime
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 fun SettingsScreen(
+    onMemory: () -> Unit,
     aiEnabled: Boolean, onAI: () -> Unit,
     activePlan: PlanEntry?,
     latestBody: BodyProfile?,
@@ -151,7 +152,25 @@ fun SettingsScreen(
         verticalArrangement = Arrangement.spacedBy(16.dp),
     ) {
         FilledTonalButton(onAI,modifier = Modifier.fillMaxWidth().heightIn(min = 56.dp)) {
-            Text(if (aiEnabled) "✨ AI 助手已开启 · 模型与记忆" else "AI 与启动方式 · 连接模型、桌面快捷方式")
+            Text(if (aiEnabled) "✨ AI 助手已开启 · 模型与记忆" else "AI 与启动方式 · 连接模型")
+        }
+        ShortcutSettings(aiEnabled)
+        OutlinedButton(onMemory, Modifier.fillMaxWidth().heightIn(min = 52.dp)) {
+            com.cpflogger.app.ui.components.ActionLabel(com.cpflogger.app.ui.components.MealGlyph.History, "我的记忆")
+        }
+        SettingsCard(title = "饮食日与提醒", subtitle = "改分界时间不会移动以前的记录") {
+            com.cpflogger.app.ui.sheets.Options(listOf(0, 2, 3, 4), preferences.dayBoundary.hour, { "%02d:00".format(it) }) { hour ->
+                onUpdatePreferences { it.copy(dayBoundary = java.time.LocalTime.of(hour, 0)) }
+            }
+            com.cpflogger.app.ui.sheets.Options(Guidance.entries, preferences.guidance, { it.label }) { level ->
+                if (level == Guidance.ACTIVE) onRequestNotificationPermissionIfNeeded()
+                onUpdatePreferences { it.copy(guidance = level) }
+            }
+            Text(when (preferences.guidance) {
+                Guidance.QUIET -> "仅在你提问时分析"
+                Guidance.MODERATE -> "只在日记和记餐时轻提示"
+                Guidance.ACTIVE -> "有用餐规律时可发本地提醒，需允许通知"
+            }, style = MaterialTheme.typography.bodySmall)
         }
         // ==================== 卡片一：身体资料与当前阶段 ====================
         SettingsCard(
@@ -477,14 +496,20 @@ fun SettingsScreen(
             }
 
             if (preferences.reminderEnabled) {
+                var choosing by remember { mutableStateOf(false) }
                 FlowRow(horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    listOf(1 to "周一", 3 to "周三", 5 to "周五", 6 to "周六", 7 to "周日").forEach { (dow, name) ->
+                    (1..7).forEach { dow ->
                         FilterChip(
                             selected = preferences.reminderDayOfWeek == dow,
                             onClick = { onUpdatePreferences { it.copy(reminderDayOfWeek = dow) } },
-                            label = { Text("$name 08:00") },
+                            label = { Text("周${"一二三四五六日"[dow - 1]}") },
                         )
                     }
+                }
+                TextButton({ choosing = true }) { Text("当地时间 ${preferences.reminderTime} ▾") }
+                if (choosing) com.cpflogger.app.ui.sheets.MealClockTimePickerDialog("提醒时间", preferences.reminderTime, { choosing = false }) { value ->
+                    choosing = false
+                    onUpdatePreferences { it.copy(reminderTime = value) }
                 }
             }
 

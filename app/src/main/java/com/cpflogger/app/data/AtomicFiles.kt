@@ -54,8 +54,10 @@ object AtomicFiles {
         Files.move(temp.toPath(), file.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
     }
 
+    @Synchronized
     fun commitBatch(root: File, writes: List<Pair<File, String>>, copies: Map<File, File> = emptyMap()) {
         if (writes.isEmpty() && copies.isEmpty()) return
+        replayPendingCommit(root)
         if (writes.size == 1 && copies.isEmpty()) {
             val (target, content) = writes.first()
             writeAtomic(target, content)
@@ -82,29 +84,28 @@ object AtomicFiles {
             "${tmp.absolutePath}\t${target.absolutePath}"
         }
         writeAtomic(txLog, logBody)
-        for ((tmp, target) in staged) {
-            if (tmp.exists()) {
-                Files.move(tmp.toPath(), target.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
-            }
-        }
-        txLog.delete()
+        replayPendingCommit(root)
     }
 
+    @Synchronized
     fun replayPendingCommit(root: File) {
         val txLog = File(root, ".tx/pending-commit.txt")
         if (!txLog.exists()) return
-        runCatching {
-            val lines = readUtf8Strict(txLog).lines().filter { it.contains('\t') }
-            for (line in lines) {
-                val (tmpPath, targetPath) = line.split('\t', limit = 2)
-                val tmp = File(tmpPath)
-                val target = File(targetPath)
-                if (tmp.exists()) {
-                    target.parentFile?.mkdirs()
-                    Files.move(tmp.toPath(), target.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
-                }
+        val base = root.canonicalFile.toPath()
+        val entries = readUtf8Strict(txLog).trimEnd('\n').lines().mapIndexed { index, line ->
+            val fields = line.split('\t')
+            require(fields.size == 2) { "恢复清单不完整，已保留原件" }
+            val tmp = File(fields.first())
+            val target = File(fields.last())
+            require(target.canonicalFile.toPath().startsWith(base) && tmp.canonicalFile.toPath().startsWith(base) &&
+                tmp == File(target.parentFile, "${target.name}.tx$index.tmp") && (tmp.isFile || target.isFile)) {
+                "恢复文件不完整：${target.name}，已保留原件"
             }
-            txLog.delete()
+            tmp to target
         }
+        entries.forEach { (tmp, target) ->
+            if (tmp.isFile) Files.move(tmp.toPath(), target.toPath(), ATOMIC_MOVE, REPLACE_EXISTING)
+        }
+        check(txLog.delete()) { "未能完成恢复，请重试" }
     }
 }

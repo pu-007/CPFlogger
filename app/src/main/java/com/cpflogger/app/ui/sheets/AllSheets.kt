@@ -69,7 +69,6 @@ data class SetupDraft(
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun QuickSetupBottomSheet(
-    onAI: () -> Unit,
     existingPlan: PlanEntry?,
     draft: SetupDraft,
     onDraftChange: (SetupDraft) -> Unit,
@@ -132,7 +131,6 @@ fun QuickSetupBottomSheet(
                 verticalArrangement = Arrangement.spacedBy(10.dp),
             ) {
                 Text("设置每日目标", style = MaterialTheme.typography.titleLarge)
-                TextButton(onAI) { Text("✨ 连接你的 AI · 可选 ›") }
                 MeasurementFields(heightText, weightText,
                     { onDraftChange(draft.copy(heightText = it)) }, { onDraftChange(draft.copy(weightText = it)) })
                 FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
@@ -283,7 +281,9 @@ fun QuickSetupBottomSheet(
 @OptIn(ExperimentalMaterial3Api::class, ExperimentalLayoutApi::class)
 @Composable
 fun MealInputBottomSheet(
-    estimate: ((String, LocalTime, BigDecimal) -> Unit)? = null,
+    boundary: LocalTime,
+    initialSlot: MealSlot?,
+    estimate: ((String, LocalTime, BigDecimal, MealSlot?) -> Unit)? = null,
     day: Day,
     initialText: String,
     editingMeal: Meal?,
@@ -293,7 +293,7 @@ fun MealInputBottomSheet(
     onDismiss: () -> Unit,
     onSave: (Meal) -> Unit,
 ) {
-    val isHistory = day.date != LocalDate.now()
+    val isHistory = day.date != java.time.LocalDateTime.now().dietDate(boundary)
     var text by rememberSaveable { mutableStateOf(initialText) }
     var selectedTime by rememberSaveable {
         mutableStateOf(
@@ -315,7 +315,12 @@ fun MealInputBottomSheet(
         } else diagnoseMealInput(text)
     }
     val effectiveFactor = if (exactMode) BigDecimal.ONE else decimal(customFactorText)?.takeIf { it.signum() > 0 }
-    val dateLabel = remember(day.date) { day.date.format(DateTimeFormatter.ofPattern("M月d日")) }
+    val dateLabel = day.date.withWeekday()
+    val suggested = day.date.actualDay(selectedTime, boundary)
+    var actual by rememberSaveable(suggested) { mutableStateOf(suggested) }
+    var selectedSlot by rememberSaveable { mutableStateOf(initialSlot) }
+    val slot = selectedSlot ?: MealSlot.suggest(selectedTime)
+    var details by rememberSaveable { mutableStateOf(false) }
 
     val sheetState = rememberModalBottomSheetState(skipPartiallyExpanded = true)
     ModalBottomSheet(
@@ -334,6 +339,7 @@ fun MealInputBottomSheet(
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 Text(when {
                     editingMeal != null -> "编辑这顿饭"
+                    initialSlot != null -> "补记${slot.label}"
                     isHistory -> "补记 $dateLabel"
                     else -> "记一顿饭"
                 }, style = MaterialTheme.typography.titleLarge, modifier = Modifier.align(Alignment.CenterVertically))
@@ -346,6 +352,14 @@ fun MealInputBottomSheet(
                 shape = RoundedCornerShape(14.dp), minLines = 2, maxLines = 6,
                 modifier = Modifier.fillMaxWidth(),
             )
+            if (editingMeal == null && diagnosis is ParseMealResult.Success) {
+                TextButton({ details = !details }) { Text("${slot.label} · 实际 ${actual.withWeekday()} ▾") }
+                if (details) {
+                    Options(MealSlot.entries, slot, { it.label }) { selectedSlot = it }
+                    Text("归属日 $dateLabel · 实际日期可单独调整", style = MaterialTheme.typography.bodySmall)
+                    Options(listOf(day.date, day.date.plusDays(1)), actual, { it.withWeekday() }) { actual = it }
+                }
+            }
             FlowRow(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.SpaceBetween) {
                 TextButton(onClick = { text += "/" }) { Text("／", style = MaterialTheme.typography.titleMedium) }
                 TextButton(onClick = { text += if (text.endsWith(" ")) "#" else " #" }) { Text("# 菜名") }
@@ -370,7 +384,10 @@ fun MealInputBottomSheet(
             when {
                 text.isBlank() && estimate != null -> Text("例如，两个鸡蛋、一杯牛奶和一根香蕉")
                 text.isBlank() && editingMeal == null -> TextButton(onClick = onCopyPrompt) { Text("复制 AI 估餐提示词") }
-                diagnosis is ParseMealResult.NeedsCorrection && estimate != null && !isMealPrompt(text,aiPrompt) && diagnosis.reason != CorrectionReason.INVALID_SCORE -> Button({ estimate(text,selectedTime,requireNotNull(effectiveFactor)) },Modifier.fillMaxWidth(),enabled = effectiveFactor != null) { Text("✨ 估算并预览") }
+                diagnosis is ParseMealResult.NeedsCorrection && estimate != null && !isMealPrompt(text,aiPrompt) && diagnosis.reason != CorrectionReason.INVALID_SCORE -> Button({
+                    val description = selectedSlot?.let { "${it.label}：$text" } ?: text
+                    estimate(description, selectedTime, requireNotNull(effectiveFactor), selectedSlot)
+                },Modifier.fillMaxWidth(),enabled = effectiveFactor != null) { Text("✨ 估算并预览") }
                 diagnosis is ParseMealResult.NeedsCorrection -> Text(diagnosis.message,
                     style = MaterialTheme.typography.bodyLarge, color = MaterialTheme.colorScheme.tertiary)
                 effectiveFactor == null -> Text("系数要大于 0", color = MaterialTheme.colorScheme.error)
@@ -419,6 +436,7 @@ fun MealInputBottomSheet(
                         Meal(
                             raw = ok.raw,
                             note = ok.note,
+                            slot = slot, actualDate = actual.takeUnless { it == day.date },
                             time = selectedTime,
                             factor = effectiveFactor!!,
                             isExactWeight = exactMode,

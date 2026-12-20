@@ -25,7 +25,6 @@ import androidx.compose.ui.viewinterop.AndroidView
 import androidx.compose.ui.window.Dialog
 import androidx.compose.ui.window.DialogProperties
 import androidx.lifecycle.compose.LocalLifecycleOwner
-import com.cpflogger.app.photoDraft
 import com.cpflogger.app.ui.components.*
 import java.io.File
 import kotlinx.coroutines.*
@@ -84,7 +83,7 @@ fun MealCamera(session: AssistantSession, close: () -> Unit) {
         onDispose { disposed = true; controller.unbind() }
     }
     fun capture() {
-        val owner = session.chat
+        val owner = session.chat.id
         val file = File(context.cacheDir,"camera/${java.util.UUID.randomUUID()}.jpg")
         file.parentFile?.mkdirs()
         taking = true
@@ -92,7 +91,7 @@ fun MealCamera(session: AssistantSession, close: () -> Unit) {
         fun failed() {
             taking = false
             file.delete()
-            if (session.chat === owner) session.error = "拍摄失败，请重试或从相册选图"
+            if (session.chat.id == owner) session.error = "拍摄失败，请重试或从相册选图"
         }
         runCatching {
             controller.takePicture(ImageCapture.OutputFileOptions.Builder(file).build(),context.mainExecutor,
@@ -101,7 +100,7 @@ fun MealCamera(session: AssistantSession, close: () -> Unit) {
                         scope.launch {
                             try {
                                 if (gallery) runCatching { withContext(Dispatchers.IO) { saveOriginal(context,file) } }.onFailure { session.error = "未能保存到相册，餐照仍可发送" }
-                                if (session.chat === owner) session.addPhoto(ImageDecoder.createSource(file),file) else file.delete()
+                                if (session.chat.id == owner) session.addPhoto(ImageDecoder.createSource(file),file) else file.delete()
                             } finally { taking = false }
                         }
                     }
@@ -132,7 +131,7 @@ fun MealCamera(session: AssistantSession, close: () -> Unit) {
                             Text("${ratio.toString().removeSuffix(".0")}×",color = if (ratio == selectedZoom) Color.Yellow else Color.White)
                         } }
                     }
-                    Photos(session.photos) { session.photos -= it; context.photoDraft(it).delete() }
+                    Photos(session.photos, session::removePhoto)
                     if (session.error.isNotEmpty()) Text(session.error,color = Color.White)
                     if (taking || session.loading > 0) LinearProgressIndicator(Modifier.fillMaxWidth())
                 }

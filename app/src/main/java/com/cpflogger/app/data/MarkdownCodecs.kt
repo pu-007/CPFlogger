@@ -11,7 +11,7 @@ import java.util.Base64
 import java.util.Locale
 import java.util.UUID
 
-private fun parseKvComment(line: String, expectedTag: String): Map<String, String>? {
+internal fun parseKvComment(line: String, expectedTag: String): Map<String, String>? {
     val prefix = "<!-- cpf:$expectedTag "
     if (!line.startsWith(prefix) || !line.endsWith(" -->")) return null
     val body = line.removePrefix(prefix).removeSuffix(" -->").trim()
@@ -22,16 +22,16 @@ private fun parseKvComment(line: String, expectedTag: String): Map<String, Strin
     }.toMap()
 }
 
-private fun b64Encode(text: String): String =
+internal fun b64Encode(text: String): String =
     Base64.getEncoder().encodeToString(text.toByteArray(Charsets.UTF_8)).ifEmpty { "_" }
 
-private fun b64Decode(token: String): String =
+internal fun b64Decode(token: String): String =
     if (token == "_" || token.isEmpty()) "" else Base64.getDecoder().decode(token).decodeToString()
 
-private fun escapeInlineMd(text: String): String =
-    text.map { if (it in "\\`*_{}[]<>()#!|~&") "\\$it" else it.toString() }.joinToString("")
+internal fun escapeInlineMd(text: String): String =
+    text.map { if (it.isISOControl()) " " else if (it in "\\`*_{}[]<>()#!|~&") "\\$it" else it.toString() }.joinToString("")
 
-private fun parseMacrosSlash(text: String): Macros =
+internal fun parseMacrosSlash(text: String): Macros =
     Macros(text.split('/').map(String::toBigDecimal))
 
 object ReferenceMarkdown {
@@ -52,7 +52,6 @@ object ReferenceMarkdown {
 }
 
 object DayMarkdown {
-    private val WEEKDAY_FMT = DateTimeFormatter.ofPattern("EEEE", Locale.CHINA)
 
     data class DecodedDay(
         val day: Day,
@@ -64,7 +63,8 @@ object DayMarkdown {
         val sum = SplitBoundary.checksum(bodyWithoutMeta)
         val target = day.target
         val meta = buildString {
-            append("<!-- cpf:day-v2")
+            append("<!-- cpf:day-v3")
+            if (day.skipped.isNotEmpty()) append(" skipped=${day.skipped.joinToString(",")}")
             append(" date=${day.date}")
             append(" tz=${ZoneId.systemDefault().id}")
             append(" factor=${day.factor.stripTrailingZeros().toPlainString()}")
@@ -105,7 +105,8 @@ object DayMarkdown {
 
     private fun renderProgramBody(day: Day): String = buildString {
         val target = day.target
-        appendLine("# ${day.date} ${day.date.format(WEEKDAY_FMT)}")
+        appendLine("# ${day.date.withWeekday()}")
+        day.skipped.forEach { appendLine("- ${it.label} · 跳过") }
         appendLine()
         appendLine("## 已摄入 ${day.total.kcal.display(0)} / ${target?.kcal?.display(0) ?: "—"} kcal · ${percent(day.total.kcal, target?.kcal)}")
         appendLine()
@@ -138,19 +139,26 @@ object DayMarkdown {
             val noteToken = b64Encode(meal.note)
             val extrasSeg = meal.extras.toInputSegment()
             val extrasAttr = if (extrasSeg.isNotEmpty()) " extras=${b64Encode(extrasSeg)}" else ""
-            appendLine("<!-- cpf:meal-v2 id=${meal.id} time=${meal.time} tz=${meal.zone.id} factor=${meal.factor.stripTrailingZeros().toPlainString()} exact=${meal.isExactWeight} raw=${meal.raw.input()} note=$noteToken$extrasAttr${meal.libraryId?.let { " libraryId=$it servings=${meal.servings}" }.orEmpty()}${if (meal.photos.isEmpty()) "" else " photos=${meal.photos.joinToString(",")}"} -->")
+            val at = meal.at(day.date)
+            appendLine("<!-- cpf:meal-v3 id=${meal.id} at=${at.toOffsetDateTime()} tz=${meal.zone.id} slot=${meal.slot} training=${meal.training} factor=${meal.factor} exact=${meal.isExactWeight} note=$noteToken$extrasAttr${meal.libraryId?.let { " libraryId=$it servings=${meal.servings}" }.orEmpty()}${if (meal.photos.isEmpty()) "" else " photos=${meal.photos.joinToString(",")}"} -->")
             val notePart = if (meal.note.isBlank()) {
                 if (meal.isExactWeight) "按原值 ×1.00" else "估算 ×${meal.factor.display(2)}"
             } else {
                 escapeInlineMd(meal.note) + if (meal.isExactWeight) " · 按原值 ×1.00" else ""
             }
-            appendLine("- ${meal.time} · ${meal.adjusted.kcal.display(0)} kcal · $notePart · ${day.portions(meal)}")
+            appendLine("### ${meal.time} ${meal.slot.label} · ${meal.adjusted.kcal.display(0)} kcal · $notePart · ${day.portions(meal)}")
+            meal.items.forEach { appendItem(it, meal.id) }
             appendLine("  - 原始 ${meal.raw.displaySlash()} g · ${meal.raw.kcal.display(0)} kcal · ×${meal.factor.display(2)} → ${meal.adjusted.displaySlash()} g · ${meal.adjusted.kcal.display(0)} kcal（供能比 ${meal.adjusted.ratio}）")
             meal.photos.forEach { appendLine("  - [餐食照片](../../../attachments/$it.jpg)") }
             day.details(meal).forEach { appendLine("  - $it") }
             if (!meal.extras.isEmpty) {
                 appendLine("  - 微营养与油盐：${escapeInlineMd(extrasSeg)}")
             }
+        }
+        if (day.intakes.isNotEmpty()) appendLine("## 补剂")
+        day.intakes.forEach { intake ->
+            appendLine("<!-- cpf:intake id=${intake.id} at=${intake.taken} meal=${intake.mealId ?: "_"} ${intake.item.fields()} -->")
+            appendLine("- ${intake.taken.toLocalTime()} · ${intake.item.description()}")
         }
         appendLine()
     }
@@ -160,18 +168,14 @@ object DayMarkdown {
         val lines = split.programZone.lines()
         val firstComment = lines.firstOrNull { it.startsWith("<!-- cpf:") }
             ?: throw IllegalArgumentException("缺少 cpf 元数据头")
-        return if (firstComment.startsWith("<!-- cpf:day-v2 ")) {
-            decodeV2(lines, split.programZone, split.userNoteZone)
-        } else {
-            DecodedDay(decodeLegacyV1(lines, split.userNoteZone), checksumMatches = true)
-        }
+        require(firstComment.startsWith("<!-- cpf:day-v3 ") && firstComment == lines.first()) { "不支持此日记版本，已保留原件" }
+        return decodeV3(lines, split.programZone, split.userNoteZone)
     }
 
     fun decode(text: String): Day = decodeWithCheck(text).day
 
-    private fun decodeV2(lines: List<String>, programZone: String, userNote: String): DecodedDay {
-        val head = parseKvComment(lines.first { it.startsWith("<!-- cpf:day-v2 ") }, "day-v2")
-            ?: throw IllegalArgumentException("无法解析 day-v2 元数据")
+    private fun decodeV3(lines: List<String>, programZone: String, userNote: String): DecodedDay {
+        val head = requireNotNull(parseKvComment(lines.first(), "day-v3"))
         val date = LocalDate.parse(requireNotNull(head["date"]))
         val factor = requireNotNull(head["factor"]).toBigDecimal().also { require(it.signum() > 0) }
         val phase = head["phase"]?.takeIf { it != "_" }?.let(Phase::valueOf)
@@ -192,27 +196,41 @@ object DayMarkdown {
             BodyProfile(heightCm, weightKg, measuredOn ?: date)
         } else null
 
-        val meals = lines.filter { it.startsWith("<!-- cpf:meal-v2 ") }.map { line ->
-            val kv = parseKvComment(line, "meal-v2") ?: throw IllegalArgumentException("餐次格式错误")
+        val rows = lines.drop(1).filter { it.startsWith("<!-- cpf:") }
+        require(rows.all { it.substringAfter("cpf:").substringBefore(' ') in setOf("item", "intake", "meal-v3") }) { "不支持此记录版本" }
+        val grouped = rows.itemsByParent().toMutableMap()
+        val intakes = rows.filter { it.startsWith("<!-- cpf:intake ") }.map { line ->
+            val fields = requireNotNull(parseKvComment(line, "intake"))
+            Intake(fields.item(), java.time.ZonedDateTime.parse(fields.getValue("at")), fields.optionalId("meal"), UUID.fromString(fields.getValue("id")))
+        }
+        val meals = rows.filter { it.startsWith("<!-- cpf:meal-v3 ") }.map { line ->
+            val kv = requireNotNull(parseKvComment(line, "meal-v3"))
+            val at = java.time.OffsetDateTime.parse(kv.getValue("at"))
+            val zone = ZoneId.of(kv.getValue("tz"))
+            require(zone.rules.isValidOffset(at.toLocalDateTime(), at.offset))
+            val parts = requireNotNull(grouped.remove(UUID.fromString(kv.getValue("id")))) { "餐次缺少明细" }
             val extrasRaw = kv["extras"]?.let(::b64Decode).orEmpty()
             Meal(
-                raw = parseMacrosSlash(requireNotNull(kv["raw"])),
+                raw = parts.totalCpf(), items = parts,
                 note = b64Decode(kv["note"] ?: "_"),
-                time = LocalTime.parse(requireNotNull(kv["time"])),
+                time = at.toLocalTime(), actualDate = at.toLocalDate().takeUnless { it == date },
+                slot = MealSlot.valueOf(kv.getValue("slot")), training = TrainingTag.valueOf(kv.getValue("training")),
+                offset = at.offset.takeIf { zone.rules.getValidOffsets(at.toLocalDateTime()).size > 1 },
                 factor = requireNotNull(kv["factor"]).toBigDecimal(),
                 isExactWeight = kv["exact"]?.toBooleanStrictOrNull() ?: (kv["factor"]?.toBigDecimal()?.compareTo(BigDecimal.ONE) == 0),
                 id = UUID.fromString(requireNotNull(kv["id"])),
-                zone = ZoneId.of(kv["tz"] ?: ZoneId.systemDefault().id),
+                zone = zone,
                 extras = parseMealExtras(extrasRaw),
                 libraryId = kv["libraryId"]?.let(UUID::fromString),
                 servings = kv["servings"]?.toBigDecimal() ?: BigDecimal.ONE,
                 photos = kv["photos"]?.split(',')?.map(UUID::fromString).orEmpty(),
             )
         }
-        require(meals.distinctBy { it.id }.size == meals.size) { "存在重复餐次 ID" }
+        require(grouped.isEmpty()) { "食物明细没有对应餐次" }
         val day = Day(
             date = date,
-            meals = meals.sortedWith(compareBy<Meal> { it.time }.thenBy { it.id.toString() }),
+            intakes = intakes, skipped = head["skipped"]?.split(',')?.map(MealSlot::valueOf)?.toSet().orEmpty(),
+            meals = meals.sortedWith(compareBy<Meal> { it.at(date).toInstant() }.thenBy { it.id.toString() }),
             note = userNote,
             target = target,
             factor = factor,
@@ -241,39 +259,6 @@ object DayMarkdown {
         return DecodedDay(day, matches)
     }
 
-    private fun decodeLegacyV1(lines: List<String>, userNote: String): Day {
-        val metadata = lines.filter { it.startsWith("<!-- cpf:") }.map { line ->
-            require(line.endsWith(" -->"))
-            line.removePrefix("<!-- cpf:").removeSuffix(" -->").split(' ')
-        }
-        val head = metadata.first()
-        require(head.size == 5 && head[0] == "day-v1")
-        val meals = metadata.drop(1).map { row ->
-            require(row.size == 7 && row[0] == "meal")
-            val note = b64Decode(row[6])
-            val factor = row[4].toBigDecimal()
-            Meal(
-                raw = parseMacrosSlash(row[5]),
-                note = note,
-                time = LocalTime.parse(row[2]),
-                factor = factor,
-                isExactWeight = factor.compareTo(BigDecimal.ONE) == 0,
-                id = UUID.fromString(row[1]),
-                zone = ZoneId.of(row[3]),
-            )
-        }
-        require(meals.distinctBy { it.id }.size == meals.size)
-        val factor = head[2].toBigDecimal().also { require(it.signum() > 0) }
-        val target = if (head[3] == "_") null else Target.fromRatio(head[3].toBigDecimal(), parseMacrosSlash(head[4]))
-        return Day(
-            date = LocalDate.parse(head[1]),
-            meals = meals,
-            note = userNote,
-            target = target,
-            factor = factor,
-            isPersisted = true,
-        )
-    }
 }
 
 object ProfileMarkdown {
@@ -428,12 +413,15 @@ object ProfileMarkdown {
                 " applyQuota=${prefs.applyQuotaInReference}" +
                 " onboardDone=${prefs.onboardingDismissed}" +
                 " theme=${prefs.themeMode.name}" +
+                " boundary=${prefs.dayBoundary}" +
+                " guidance=${prefs.guidance.name}" +
                 " lastRef=${b64Encode(prefs.lastReferencePath)} -->"
         )
         appendLine("# 应用偏好设置")
         appendLine()
         appendLine("- 每周称重提醒：${if (prefs.reminderEnabled) "开启（周${prefs.reminderDayOfWeek} ${prefs.reminderTime}）" else "关闭"}")
         appendLine("- 外观：${prefs.themeMode.label}")
+        appendLine("- 饮食日从 ${prefs.dayBoundary} 开始 · ${prefs.guidance.label}提醒")
         appendLine("- 历史记录分组：${prefs.historyGroupMode.label}")
         appendLine("- 资料库代入配额：${if (prefs.applyQuotaInReference) "开启" else "关闭"}")
         appendLine()
@@ -452,6 +440,8 @@ object ProfileMarkdown {
             lastReferencePath = kv["lastRef"]?.let(::b64Decode)?.ifBlank { "好人松松/README.md" } ?: "好人松松/README.md",
             applyQuotaInReference = kv["applyQuota"]?.toBooleanStrictOrNull() ?: true,
             onboardingDismissed = kv["onboardDone"]?.toBooleanStrictOrNull() ?: false,
+            dayBoundary = kv["boundary"]?.let(LocalTime::parse) ?: LocalTime.MIDNIGHT,
+            guidance = kv["guidance"]?.let(Guidance::valueOf) ?: Guidance.MODERATE,
             themeMode = kv["theme"]?.let { token ->
                 ThemeMode.entries.find { it.name == token }
             } ?: ThemeMode.SYSTEM,

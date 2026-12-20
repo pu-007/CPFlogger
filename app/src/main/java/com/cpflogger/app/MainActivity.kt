@@ -141,6 +141,10 @@ private fun CpfAppRoot(
 ) {
     val state by model.state.collectAsState()
     val session = model.assistant
+    if (session.needsMode) {
+        ModeChoice(model)
+        return
+    }
     val ai = session.options.enabled
     val context = androidx.compose.ui.platform.LocalContext.current
     val camera = rememberCapture(session)
@@ -181,6 +185,7 @@ private fun CpfAppRoot(
         libraryOpen = true
     }
     var mealSeed by rememberSaveable { mutableStateOf("") }
+    var suggestedSlot by rememberSaveable { mutableStateOf<MealSlot?>(null) }
     var editingMealId by rememberSaveable { mutableStateOf("") }
     var quickTimeMealId by rememberSaveable { mutableStateOf("") }
     var quickRenameMealId by rememberSaveable { mutableStateOf("") }
@@ -210,19 +215,24 @@ private fun CpfAppRoot(
             model.importFromFolder(uri) { msg -> showFeedback(msg) }
         }
     }
-    val notifPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { _ -> }
+    val notifPermLauncher = rememberLauncherForActivityResult(ActivityResultContracts.RequestPermission()) { allowed ->
+        if (!allowed) showFeedback("通知未开启，仍可在日记里查看提醒")
+    }
 
     // Safe midnight auto-rollover only when idle on Today page with no open sheet
-    var observedToday by remember { mutableStateOf(LocalDate.now()) }
-    LaunchedEffect(activeSheet, state.route, state.selectedDate) {
+    var showMemory by remember { mutableStateOf(false) }
+    if (showMemory) com.cpflogger.app.ai.MemoryDialog(model) { showMemory = false }
+    var observedToday by remember { mutableStateOf(state.today) }
+    LaunchedEffect(activeSheet, state.route, state.selectedDate, state.preferences.dayBoundary) {
         while (true) {
-            val realToday = LocalDate.now()
+            val realToday = state.today
             if (realToday != observedToday) {
                 val wasOnPreviousToday = state.selectedDate == observedToday
-                observedToday = realToday
-                if (wasOnPreviousToday && state.route == MainRoute.DAY && activeSheet == ActiveSheet.NONE) {
+                val idle = state.route == MainRoute.DAY && activeSheet == ActiveSheet.NONE && !libraryOpen && quickTimeMealId.isEmpty() && quickRenameMealId.isEmpty()
+                if (wasOnPreviousToday && idle) {
                     model.openDate(realToday, switchToDayRoute = false)
                 }
+                if (!wasOnPreviousToday || idle) observedToday = realToday
             }
             delay(2_000L)
         }
@@ -244,6 +254,7 @@ private fun CpfAppRoot(
         model.navigate(MainRoute.CHAT)
     }
     fun textRecord(seed: String = "") {
+        suggestedSlot = null
         editingMealId = ""; mealSeed = seed; activeSheet = ActiveSheet.MEAL_INPUT
     }
     val drawerComposable: @Composable () -> Unit = {
@@ -256,7 +267,7 @@ private fun CpfAppRoot(
             onSelectToday = {
                 returnToSetup = false
                 scope.launch { drawerState.close() }
-                model.openDate(LocalDate.now(), switchToDayRoute = true)
+                model.openDate(state.today, switchToDayRoute = true)
             },
             onSelectStats = {
                 returnToSetup = false
@@ -293,19 +304,29 @@ private fun CpfAppRoot(
         val day = state.day
             val compactTitle = screenWidthDp < (if (ai && !state.isToday) 420 else 340) * LocalConfiguration.current.fontScale
             val dateTitleFmt = remember(compactTitle) {
-                DateTimeFormatter.ofPattern(if (compactTitle) "M月d日" else "M月d日 EEEE", Locale.CHINA)
+                DateTimeFormatter.ofPattern(if (compactTitle) "M/d E" else "M月d日 E", Locale.CHINA)
             }
 
-        fun commitMealWithUndo(targetDay: Day, meal: Meal, fromAssistant: Boolean = false) {
+        var conflict by remember(day?.date, session.chat.id, session.busy) { mutableStateOf<Pair<Meal,Boolean>?>(null) }
+        fun commitMealWithUndo(targetDay: Day, meal: Meal, fromAssistant: Boolean = false, resolveSkip: Boolean = false) {
+            if (!resolveSkip && meal.slot.coveredSlots().any { it in targetDay.skipped }) {
+                conflict = meal to fromAssistant
+                return
+            }
             val prevMeal = targetDay.meals.find { it.id == meal.id }
+            val skipped = targetDay.skipped.intersect(meal.slot.coveredSlots())
             val drafts = if (fromAssistant) session.activePhotos else emptyList()
             val chatId = session.chat.id
             model.commitDay(targetDay.date, { current ->
                 val found = current.meals.find { it.id == meal.id }
                 require(if (prevMeal == null) found == null else prevMeal.sameRecord(found))
-                current.put(meal)
-            }, drafts) {
+                require(current.skipped.intersect(meal.slot.coveredSlots()) == skipped)
+                current.copy(skipped = current.skipped - skipped).put(meal)
+            }, drafts, if (fromAssistant) session.starred else emptySet()) { saved ->
+                val committed = saved.meals.single { it.id == meal.id }
+                if (model.basket(targetDay.date).map { it.id } == meal.items.map { it.id }) model.rememberBasket(targetDay.date, emptyList())
                 if (fromAssistant && chatId == session.chat.id) session.recorded(targetDay.date,meal.id)
+                if (prevMeal == null && chatId == session.chat.id) session.remindFor(committed, model.state.value)
                 activeSheet = ActiveSheet.NONE
                 haptic.performHapticFeedback(HapticFeedbackType.TextHandleMove)
                 val factorHint = if (meal.isExactWeight || meal.factor.compareTo(BigDecimal.ONE) == 0) {
@@ -318,27 +339,49 @@ private fun CpfAppRoot(
                     actionLabel = "撤销",
                 ) {
                     model.commitDay(targetDay.date, { cur ->
-                        require(meal.sameRecord(cur.meals.single { it.id == meal.id }))
-                        if (prevMeal != null) cur.put(prevMeal)
-                        else cur.copy(meals = cur.meals.filterNot { it.id == meal.id })
+                        require(committed.sameRecord(cur.meals.single { it.id == meal.id }))
+                        val restored = if (prevMeal != null) cur.put(prevMeal) else cur.removeMeal(meal.id)
+                        restored.copy(skipped = restored.skipped + skipped)
                     })
                 }
             }
         }
 
+        if (day != null) conflict?.let { (meal, assistant) ->
+            val skipped = day.skipped.intersect(meal.slot.coveredSlots()).joinToString("、") { it.label }
+            AlertDialog(onDismissRequest = { conflict = null }, title = { Text("这天已标记跳过$skipped") },
+                text = { Text("记入${meal.slot.label}会取消对应的跳过标记，其他时段不变。") },
+                confirmButton = { TextButton({ conflict = null; commitMealWithUndo(day, meal, assistant, true) }) { Text("取消跳过并记入") } },
+                dismissButton = { TextButton({ conflict = null }) { Text("返回核对") } })
+        }
+
+        if (ai && day != null && state.route in setOf(MainRoute.CHAT, MainRoute.DAY)) session.labelReminder?.let { profile ->
+            if (profile in state.foods && day.foods.any { it.ref?.food == profile.id }) {
+                LabelReminderDialog(profile, state.foods, session, { newChat("帮我校准${profile.name}的包装规格和营养标签。", listOf(profile.citation())) })
+            }
+        }
         if (libraryOpen && day != null) LibrarySheet(state,model,libraryFocus,readClipboardOnce,
             copy = { writeClipboard("饮食库",it) }, dismiss = { libraryOpen = false },
             insert = { libraryOpen = false; commitMealWithUndo(day,it) },
             proposal = libraryProposal,
+            review = if (ai) { food ->
+                libraryOpen = false
+                if (food == null) newChat("整理饮食库，先查看同名食物、待核对的包装和常见搭配，给我一份简短建议。")
+                else newChat("帮我校准这份${food.name}的包装规格和营养标签。", listOf(food.citation()))
+            } else null,
             ai = if (ai) { item ->
-                libraryOpen = false; newChat("帮我改餐，",listOf(Citation(item.food.note,item.food.input()))); session.menu = item
+                libraryOpen = false; newChat("帮我改餐，",listOf(item.citation())); session.menu = item
             } else null)
-        LaunchedEffect(incoming,day != null) {
+        LaunchedEffect(incoming,day != null,session.needsMode) {
             val intent = incoming ?: return@LaunchedEffect
-            if (day == null) return@LaunchedEffect
+            if (day == null || session.needsMode) return@LaunchedEffect
             consume()
             if (intent.action == Intent.ACTION_MAIN) return@LaunchedEffect
             activeSheet = ActiveSheet.NONE; libraryOpen = false
+            if (intent.action == "com.cpflogger.app.RECORD_WEIGHT" || intent.getBooleanExtra("open_measurement",false)) {
+                model.openDate(state.today) { activeSheet = ActiveSheet.RECORD_WEIGHT }
+                return@LaunchedEffect
+            }
             handleEntry(intent,model,state,::textRecord,{ newChat(); if (ai) camera() },{ id -> openLibrary(id) },
                 { aiSettings = true },{ showFeedback(it) })
         }
@@ -377,7 +420,7 @@ private fun CpfAppRoot(
                     actions = {
                         if (state.route == MainRoute.DAY && !state.isToday) {
                             FilledTonalButton(
-                                onClick = { model.openDate(LocalDate.now(), switchToDayRoute = true) },
+                                onClick = { model.openDate(state.today, switchToDayRoute = true) },
                                 shape = RoundedCornerShape(12.dp),
                                 contentPadding = PaddingValues(horizontal = 12.dp, vertical = 4.dp),
                             ) {
@@ -417,15 +460,13 @@ private fun CpfAppRoot(
                             }
                             val parsed = parseMeal(clip)
                             if (parsed == null) {
-                                mealSeed = mealInputText(clip)
-                                editingMealId = ""
-                                activeSheet = ActiveSheet.MEAL_INPUT
+                                textRecord(mealInputText(clip))
                             } else {
                                 val nowClock = SystemClock.elapsedRealtime()
                                 if (state.isToday && clip == lastPastedText && nowClock - lastPastedClock < 10_000L) {
                                     showFeedback("刚才已经记过这一顿啦", "再记一份") {
                                         val meal = Meal(parsed.raw, parsed.note, nowTime(), day.factor, extras = parsed.extras)
-                                        commitMealWithUndo(day, meal)
+                                        commitMealWithUndo(day, meal.copy(actualDate = day.date.actualDay(meal.time,state.preferences.dayBoundary).takeUnless { it == day.date }))
                                     }
                                 } else if (!state.isToday) {
                                     pendingHistoryPasteParsed = parsed
@@ -435,15 +476,11 @@ private fun CpfAppRoot(
                                     lastPastedText = clip
                                     lastPastedClock = nowClock
                                     val meal = Meal(parsed.raw, parsed.note, nowTime(), day.factor, extras = parsed.extras)
-                                    commitMealWithUndo(day, meal)
+                                    commitMealWithUndo(day, meal.copy(actualDate = day.date.actualDay(meal.time,state.preferences.dayBoundary).takeUnless { it == day.date }))
                                 }
                             }
                         },
-                        onManualInput = {
-                            mealSeed = ""
-                            editingMealId = ""
-                            activeSheet = ActiveSheet.MEAL_INPUT
-                        },
+                        onManualInput = { textRecord() },
                     )
                 }
             },
@@ -466,10 +503,21 @@ private fun CpfAppRoot(
                         MainRoute.DAY -> {
                             if (day == null) {
                                 Box(Modifier.fillMaxSize(), contentAlignment = Alignment.Center) {
-                                    CircularProgressIndicator()
+                                    if (state.error.isBlank()) CircularProgressIndicator() else {
+                                        Column(Modifier.padding(24.dp), verticalArrangement = Arrangement.spacedBy(12.dp)) {
+                                            Text("暂时无法打开日记", style = MaterialTheme.typography.titleLarge)
+                                            Text(state.error, color = MaterialTheme.colorScheme.error)
+                                            Text("请保留原件。旧版本的日记需要使用对应版本打开。")
+                                            Row(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                                Button({ model.refreshAll(initial = true) }) { Text("重试") }
+                                                OutlinedButton({ exportLauncher.launch(null) }) { Text("导出备份") }
+                                            }
+                                        }
+                                    }
                                 }
                             } else {
                                 holder.SaveableStateProvider("day") { DayPageContent(
+                                    model = model,
                                     ai = ai, onAnalyze = { newChat("分析这天的饮食、营养评分和剩余配额，给两个食物搭配建议",listOf(day.citation())) },
                                     onCardio = { old, next, done -> model.commitDay(day.date,{ it.replaceCardio(old,next) }) { done() } },
                                     askCardio = { newChat("帮我估算 ${day.date} 的额外有氧消耗，先询问运动情况和可能重叠的步数。",listOf(Citation("有氧修正", "体重 ${day.body?.weightKg ?: "未知"} kg，已记 ${day.cardio.map { it.kind to it.kcal }}"))) },
@@ -477,6 +525,7 @@ private fun CpfAppRoot(
                                     state = state,
                                     onQuickSetupClick = ::openSetup,
                                     onRecordWeightClick = { activeSheet = ActiveSheet.RECORD_WEIGHT },
+                                    onCatchUp = { slot -> textRecord(); suggestedSlot = slot },
                                     onEditTargetClick = { activeSheet = ActiveSheet.EDIT_TARGET },
                                     onSwitchDayType = { newDt ->
                                         model.switchDayTypeOnCurrentDay(newDt) {
@@ -500,10 +549,10 @@ private fun CpfAppRoot(
                                     onDismissWeightSuggestion = { model.dismissWeightGoalSuggestion() },
                                     onQuickEditMealTime = { m -> quickTimeMealId = m.id.toString() },
                                     onQuickRenameMeal = { m -> quickRenameMealId = m.id.toString() },
-                                    onCopyMeal = { m -> writeClipboard("本餐",m.toEditableInput()); showFeedback("已复制本餐") },
+                                    onCopyMeal = { meal -> writeClipboard("本餐",meal.raw.input() + meal.note.takeIf { it.isNotBlank() }?.let { " #$it" }.orEmpty()); showFeedback("已复制本餐") },
                                     onLibraryMeal = { m ->
                                         if (m.libraryId != null) openLibrary(m.libraryId)
-                                        else model.changeLibrary(null,LibraryItem(food = m.content()),day.date to m) { showFeedback("已收藏到饮食库") }
+                                        else model.changeLibrary(null,LibraryItem(food = m.content(), items = m.items),day.date to m) { showFeedback("已收藏到饮食库") }
                                     },
                                     onEditMeal = { m ->
                                         editingMealId = m.id.toString()
@@ -521,14 +570,19 @@ private fun CpfAppRoot(
                                     },
                                     onDeleteMeal = { m ->
                                         model.commitDay(day.date, { cur ->
-                                            cur.copy(meals = cur.meals.filterNot { it.id == m.id })
+                                            cur.removeMeal(m.id)
                                         }) {
                                             val title = m.note.ifBlank { "餐次" }
                                             showFeedback(
                                                 "已删除 ${m.time} $title（${m.adjusted.kcal.display(0)} kcal）",
                                                 "撤销",
                                             ) {
-                                                model.commitDay(day.date, { it.put(m) })
+                                                model.commitDay(day.date, { current ->
+                                                    val linked = day.intakes.filter { it.mealId == m.id }
+                                                    current.put(m).copy(intakes = current.intakes.map { intake ->
+                                                        linked.find { it.copy(mealId = null) == intake } ?: intake
+                                                    })
+                                                })
                                             }
                                         }
                                     },
@@ -548,6 +602,7 @@ private fun CpfAppRoot(
 
                         MainRoute.STATS -> {
                             StatsScreen(
+                                today = state.today, foods = state.foods,
                                 onAnalyze = if (ai) { first,last -> newChat("复盘 $first 至 $last 的饮食与营养来源"); session.referenceDays(last,7) } else null,
                                 day = day,
                                 summaries = state.summaries,
@@ -602,6 +657,7 @@ private fun CpfAppRoot(
 
                         MainRoute.SETTINGS -> {
                             SettingsScreen(
+                                onMemory = { showMemory = true },
                                 aiEnabled = ai, onAI = { aiSettings = true },
                                 activePlan = state.currentPlan,
                                 latestBody = EffectivePlanResolver.measurementEffectiveOn(state.measurements, state.today),
@@ -676,7 +732,6 @@ private fun CpfAppRoot(
         }
         if (activeSheet == ActiveSheet.QUICK_SETUP) {
             QuickSetupBottomSheet(
-                onAI = { aiSettings = true },
                 existingPlan = state.currentPlan,
                 draft = setupDraft ?: SetupDraft.from(state.currentPlan, EffectivePlanResolver.measurementEffectiveOn(state.measurements, state.today)),
                 onDraftChange = { setupDraft = it },
@@ -697,8 +752,20 @@ private fun CpfAppRoot(
         }
 
         if (activeSheet == ActiveSheet.MEAL_INPUT && day != null) {
-            MealInputBottomSheet(
-                estimate = if (ai && editingMealId.isEmpty()) { text,time,factor -> activeSheet = ActiveSheet.NONE; newChat("估算这餐 $text"); session.mealTime = time; session.mealFactor = factor; session.send() } else null,
+            val editing = day.meals.find { it.id.toString() == editingMealId }
+            if (editing != null) CompositionDialog(editing, state, false, { activeSheet = ActiveSheet.NONE }) {
+                commitMealWithUndo(day, it)
+            } else MealInputBottomSheet(
+                boundary = state.preferences.dayBoundary,
+                initialSlot = suggestedSlot,
+                estimate = if (ai && editingMealId.isEmpty()) { text, time, factor, slot ->
+                    activeSheet = ActiveSheet.NONE
+                    newChat("估算这餐 $text")
+                    session.mealTime = time
+                    session.mealFactor = factor
+                    session.mealSlot = slot
+                    session.send()
+                } else null,
                 day = day,
                 initialText = mealSeed,
                 editingMeal = day.meals.find { it.id.toString() == editingMealId },
@@ -769,13 +836,13 @@ private fun CpfAppRoot(
 
         if (activeSheet == ActiveSheet.HISTORY_PASTE_TIME && day != null && pendingHistoryPasteParsed != null) {
             MealClockTimePickerDialog(
-                title = "补记 ${day.date} 的用餐时间",
+                title = "补记 ${day.date.withWeekday()} 的用餐时间",
                 initialTime = historyPasteTime,
                 onDismiss = { activeSheet = ActiveSheet.NONE },
                 onConfirm = { picked ->
                     val p = pendingHistoryPasteParsed!!
                     val meal = Meal(p.raw, p.note, picked, day.factor, extras = p.extras)
-                    commitMealWithUndo(day, meal)
+                    commitMealWithUndo(day, meal.copy(actualDate = day.date.actualDay(picked,state.preferences.dayBoundary).takeUnless { it == day.date }))
                 },
             )
         }
@@ -859,6 +926,7 @@ private fun CpfAppRoot(
 @OptIn(ExperimentalLayoutApi::class)
 @Composable
 private fun DayPageContent(
+    model: DayModel,
     ai: Boolean, onAnalyze: () -> Unit,
     onCardio: (CardioEntry?, CardioEntry?, () -> Unit) -> Unit,
     askCardio: () -> Unit,
@@ -866,6 +934,7 @@ private fun DayPageContent(
     state: AppUiState,
     onQuickSetupClick: () -> Unit,
     onRecordWeightClick: () -> Unit,
+    onCatchUp: (MealSlot) -> Unit,
     onEditTargetClick: () -> Unit,
     onSwitchDayType: (DayType) -> Unit,
     onEditFactorClick: () -> Unit,
@@ -1055,6 +1124,8 @@ private fun DayPageContent(
                 )
             }
         }
+
+        item(key = "daily_routine") { DailyRoutine(state, model, onCatchUp) }
 
         if (state.activePlan != null && state.selectedDate <= state.today && state.selectedDate.dayOfWeek.value < 6) {
             item(key = "weekly_cardio_review") {

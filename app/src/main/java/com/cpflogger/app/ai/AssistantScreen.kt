@@ -12,6 +12,7 @@ import androidx.compose.material.icons.Icons
 import androidx.compose.material.icons.automirrored.filled.Send
 import androidx.compose.material3.*
 import androidx.compose.runtime.*
+import androidx.compose.runtime.saveable.rememberSaveable
 import androidx.compose.ui.Alignment
 import androidx.compose.ui.Modifier
 import androidx.compose.ui.semantics.*
@@ -34,7 +35,6 @@ import com.cpflogger.app.ui.components.*
 import com.cpflogger.app.ui.sheets.MealClockTimePickerDialog
 import kotlinx.coroutines.*
 import java.util.UUID
-import java.time.LocalTime
 
 @Composable
 fun Photos(ids: List<UUID>,remove: ((UUID) -> Unit)? = null) {
@@ -72,7 +72,7 @@ private fun Candidate(food: Parsed, session: AssistantSession, state: AppUiState
     var draft by remember(food) { mutableStateOf(food.input()) }
     var edit by remember { mutableStateOf(false) }
     var clock by remember { mutableStateOf(false) }
-    var time by remember { mutableStateOf(editing?.time ?: session.mealTime ?: if (state.isToday) nowTime() else LocalTime.NOON) }
+    var time by rememberSaveable { mutableStateOf(editing?.time ?: session.taskTime) }
     val parsed = parseMeal(draft)
     val factor = editing?.factor ?: session.mealFactor ?: day.factor
     val colors = MaterialTheme.colorScheme
@@ -81,7 +81,13 @@ private fun Candidate(food: Parsed, session: AssistantSession, state: AppUiState
             if (edit) OutlinedTextField(draft,{ draft = it },label = { Text("原始估算") },maxLines = 7)
             parsed?.let { p ->
                 val macros = p.raw.scale(factor)
+                val slot = session.mealSlot ?: MealSlot.suggest(time)
+                val actualDate = day.date.actualDay(time, state.preferences.dayBoundary).takeUnless { it == day.date }
+                fun newMeal() = p.toMeal(time, session.mealFactor ?: day.factor).copy(slot = slot, actualDate = actualDate, photos = session.activePhotos)
                 Text(p.note.ifBlank { "本餐估算" },style = MaterialTheme.typography.titleLarge)
+                if (editing == null && (session.mealSlot != null || actualDate != null)) {
+                    Text("${slot.label} · 实际 ${(actualDate ?: day.date).withWeekday()}", style = MaterialTheme.typography.bodySmall)
+                }
                 if (p.extras.ingredients.isNotBlank()) Text(p.extras.ingredients,style = MaterialTheme.typography.bodyMedium)
                 val balance = day.target?.kcal?.minus(day.total.kcal)?.plus(editing?.adjusted?.kcal ?: java.math.BigDecimal.ZERO)?.minus(macros.kcal)
                 val energy = if (factor.compareTo(java.math.BigDecimal.ONE) == 0) "${macros.kcal.display(0)} kcal" else "${p.raw.kcal.display(0)} × ${factor.display(2)} → ${macros.kcal.display(0)} kcal"
@@ -95,13 +101,13 @@ private fun Candidate(food: Parsed, session: AssistantSession, state: AppUiState
                     if (session.menu != null) TextButton({ onLibrary(p,true) }) { Text("更新原餐") }
                 }
                 Button({
-                    val meal = editing?.editContent(p) ?: p.toMeal(time,factor)
-                    onLog(meal.copy(time = time,photos = (meal.photos + session.activePhotos).distinct()))
+                    val meal = editing?.editContent(p)
+                    onLog(meal?.copy(time = time, photos = (meal.photos + session.activePhotos).distinct()) ?: newMeal())
                 },Modifier.fillMaxWidth(),enabled = !state.busy) {
                     Text(if (editing != null) "更新 ${editing.note} · ${editing.adjusted.kcal.display(0)} → ${macros.kcal.display(0)} kcal" else if (state.isToday) "记入今天" else "记入 ${day.date}")
                 }
                 if (editing != null) TextButton({
-                    onLog(p.toMeal(time,session.mealFactor ?: day.factor).copy(photos = session.activePhotos))
+                    onLog(newMeal())
                 },enabled = !state.busy) { Text("保留原餐，记为新的一餐") }
             }
             if (parsed == null) Text(correction(draft),color = colors.error)
@@ -120,6 +126,7 @@ fun AssistantScreen(model: DayModel,state: AppUiState,camera: () -> Unit,setting
     val focus = LocalFocusManager.current
     val colors = MaterialTheme.colorScheme
     var history by remember { mutableStateOf(false) }
+    var memoryOpen by remember { mutableStateOf(false) }
     var choose by remember { mutableStateOf(false) }
     var sources by remember { mutableStateOf(false) }
     val picker = rememberLauncherForActivityResult(PickMultipleVisualMedia(MAX_PHOTOS)) { it.forEach { uri -> session.addPhoto(uri) } }
@@ -131,13 +138,32 @@ fun AssistantScreen(model: DayModel,state: AppUiState,camera: () -> Unit,setting
     val palette = LocalCpfColors.current
     var composing by remember { mutableStateOf(false) }
     val rim by animateColorAsState(if (composing) colors.primary else colors.outlineVariant)
-    LaunchedEffect(session.chat,session.busy,session.error) {
-        if (session.busy) focus.clearFocus()
-        if (session.chat.turns.isEmpty() && !session.busy && session.error.isEmpty()) scroll.scrollTo(0)
-        else { delay(150); scroll.scrollTo(scroll.maxValue) }
+    var follow by remember(session.chat.id) { mutableStateOf(true) }
+    val scrollScope = rememberCoroutineScope()
+    LaunchedEffect(scroll, session.chat.id) {
+        snapshotFlow { scroll.value to scroll.maxValue }.collect { (position, end) ->
+            if (scroll.isScrollInProgress) follow = end - position < 24
+            else if (follow && position < end && (session.chat.turns.isNotEmpty() || session.busy || session.error.isNotEmpty())) scroll.scrollTo(end)
+        }
     }
+    LaunchedEffect(session.started) {
+        if (session.busy) { focus.clearFocus(); follow = true; scroll.scrollTo(scroll.maxValue) }
+    }
+    LaunchedEffect(session.chat.id) { if (session.chat.turns.isEmpty()) scroll.scrollTo(0) }
     fun ask(question: String) { session.draft = question; session.send() }
     fun done() { session.proposalActive = false; feedback("已保存") }
+    fun saveFact(fact: Proposal.Fact, source: String) {
+        runCatching { session.personal.rememberFact(fact, source) }.onSuccess { undo ->
+            if (source == "主动记住") session.draft = "" else session.proposalActive = false
+            if (undo == null) feedback("已在记忆中") else {
+                session.invalidateMemory()
+                memorySaved("已记住 · ${fact.category}") {
+                    runCatching(undo).onSuccess { session.invalidateMemory() }
+                        .onFailure { feedback("未能撤销，请到我的记忆核对。") }
+                }
+            }
+        }.onFailure { feedback("记忆未保存，请重试") }
+    }
     Column(Modifier.fillMaxSize().imePadding().padding(horizontal = 16.dp)) {
         Row(Modifier.fillMaxWidth().padding(bottom = 8.dp),verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(6.dp)) {
             TextButton(settings,Modifier.weight(1f),contentPadding = PaddingValues(4.dp)) {
@@ -162,7 +188,7 @@ fun AssistantScreen(model: DayModel,state: AppUiState,camera: () -> Unit,setting
                 Surface(color = colors.primaryContainer,shape = RoundedCornerShape(26.dp),modifier = Modifier.fillMaxWidth()) {
                     Column(Modifier.background(Brush.linearGradient(listOf(palette.assistantStart,palette.assistantEnd))).padding(20.dp),verticalArrangement = Arrangement.spacedBy(9.dp)) {
                         val balance = day.target?.kcal?.minus(day.total.kcal)
-                        Text(if (state.isToday) "今天想吃点什么？" else day.date.toString(),style = MaterialTheme.typography.titleMedium)
+                        Text(if (state.isToday) "今天想吃点什么？" else day.date.withWeekday(),style = MaterialTheme.typography.titleMedium)
                         Text(if (balance == null) "已记 ${day.meals.size} 餐" else "${if (balance.signum() < 0) "超出" else "还剩"} ${balance.abs().display(0)} kcal",style = MaterialTheme.typography.headlineLarge,fontWeight = FontWeight.Bold)
                         day.target?.let { t ->
                             Row(Modifier.fillMaxWidth(),horizontalArrangement = Arrangement.spacedBy(6.dp)) {
@@ -196,6 +222,12 @@ fun AssistantScreen(model: DayModel,state: AppUiState,camera: () -> Unit,setting
                         }
                     } }
                 } }
+                Row(Modifier.horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.spacedBy(6.dp)) {
+                    AssistChip({ memoryOpen = true }, { Text("我的记忆") })
+                    listOf("组一餐" to "帮我组一餐：", "校准包装" to "校准包装，核对营养标签和净含量。", "整理饮食库" to "整理饮食库，检查同名、待核对包装、规格和常见搭配。").forEach { (label, prompt) ->
+                        AssistChip({ session.draft = prompt }, { Text(label) }, enabled = session.draft.isBlank())
+                    }
+                }
                 if (recent.isNotEmpty()) {
                     Row(verticalAlignment = Alignment.CenterVertically) {
                         Text("最近对话",Modifier.weight(1f),style = MaterialTheme.typography.titleMedium)
@@ -212,12 +244,14 @@ fun AssistantScreen(model: DayModel,state: AppUiState,camera: () -> Unit,setting
                 }
             }
             session.chat.turns.forEachIndexed { i, turn ->
-                val latest = i == session.chat.turns.lastIndex && !turn.user && session.proposalActive && session.replyDate == day.date
+                val latest = i == session.chat.turns.lastIndex && !turn.user && session.options.service.tools &&
+                    (session.proposalActive || session.questions.isNotEmpty()) && session.replyDate == day.date
                 if (turn.user) Surface(Modifier.align(Alignment.End).padding(start = 30.dp),color = colors.primaryContainer,
                     shape = RoundedCornerShape(21.dp,21.dp,7.dp,21.dp)) { Text(turn.text,Modifier.padding(horizontal = 16.dp,vertical = 12.dp)) }
                 else {
                     val lines = turn.text.lines()
-                    val candidates = if (latest) lines.mapNotNull { parseMeal(it.trim().removePrefix("- ")) }.take(3) else emptyList()
+                    val structured = latest && (session.candidate != null || session.questions.isNotEmpty() || session.labelDraft != null || session.metadata.isNotEmpty())
+                    val candidates = if (latest && !structured) lines.mapNotNull { parseMeal(it.trim().removePrefix("- ")) }.take(3) else emptyList()
                     val paired = candidates.size == 2 && "健康版" in turn.text && "放纵版" in turn.text
                     val text = lines.filterNot { it.startsWith("```") || latest && (parseMeal(it.trim().removePrefix("- ")) != null || isProposalLine(it) || it.trim().startsWith("有氧 ") && CardioEntry.calculate(it.trim().removePrefix("有氧 ")) != null) || paired && it.trim('*',' ',':','：') in setOf("健康版","放纵版") }.joinToString("\n").trim()
                     if (text.isNotEmpty()) Surface(Modifier.padding(end = 12.dp),color = colors.surface,shape = RoundedCornerShape(7.dp,21.dp,21.dp,21.dp)) {
@@ -229,7 +263,14 @@ fun AssistantScreen(model: DayModel,state: AppUiState,camera: () -> Unit,setting
                             RichMarkdownText(text)
                         }
                     }
-                    if (latest) {
+                    if (latest && session.answerText.isNotEmpty()) TextButton({ session.reselect() }, enabled = !state.busy && session.canReselect) { Text("已选择：${session.answerText} · 重选") }
+                    if (structured) {
+                        if (session.metadata.isNotEmpty()) MetadataCard(session.metadata,model,state,feedback,memorySaved)
+                        session.labelDraft?.let { LabelReview(it, model, state, ::done) }
+                        if (session.questions.isNotEmpty()) QuestionCard(session, state, camera) { picker.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly)) }
+                        session.candidate?.let { CombinationCard(it, model, state, onLog) }
+                    }
+                    if (latest && !structured) {
                         var index by remember(session.chat.id,i) { mutableIntStateOf(0) }
                         if (candidates.size > 1) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             candidates.indices.forEach { choice ->
@@ -244,78 +285,104 @@ fun AssistantScreen(model: DayModel,state: AppUiState,camera: () -> Unit,setting
                             FilledTonalButton({ review = true },enabled = !saved) { Text(if (saved) "已记入 ${entry.kind}" else "核对 ${entry.kind} · +${entry.kcal} kcal") }
                             if (review) CardioSheet(day,{ old,next,finish -> model.commitDay(day.date,{ it.replaceCardio(old,next) }) { saved = true; finish() } },null,entry) { review = false }
                         }
-                        ProposalCard(turn.text,model,state,::done)
+                        ProposalCard(turn.text,model,state,::done) { saveFact(it, "助手确认") }
                     }
                 }
             }
-            if (session.used.isNotEmpty()) {
-                TextButton({ sources = !sources }) { Text("已查阅 ${session.used.size} 份资料 ▾") }
+            if (!session.busy && session.stage.isNotBlank()) {
+                TextButton({ sources = !sources }) { Text(session.stage + if (sources) " ▴" else " ▾") }
+                if (sources) session.trace.forEach { tool -> Text("${tool.label} · ${tool.millis} ms", style = MaterialTheme.typography.bodySmall) }
+                if (sources && session.summary.isNotBlank()) Text(session.summary, style = MaterialTheme.typography.bodySmall)
                 if (sources) session.used.forEach { ref ->
                     var open by remember(ref) { mutableStateOf(false) }
                     TextButton({ open = !open }) { Text(ref.label + if (open) " ▴" else " ▾") }
                     if (open) {
                         Text(ref.content,Modifier.heightIn(max = 180.dp).verticalScroll(rememberScrollState()),style = MaterialTheme.typography.bodySmall)
-                        ref.date?.let { date -> TextButton({ model.openDate(date) }) { Text("查看 $date 日记") } }
+                        ref.date?.let { date -> TextButton({ model.openDate(date) }) { Text("查看 ${date.withWeekday()} 日记") } }
                         ref.path?.let { path -> TextButton({ model.openReference(path,ref.anchor,MainRoute.CHAT) }) { Text("查阅指南原文") } }
                     }
                 }
             }
             if (session.busy) {
-                Text(session.draft.ifBlank { "正在分析照片…" },style = MaterialTheme.typography.bodyMedium)
+                var seconds by remember(session.started) { mutableLongStateOf(0L) }
+                LaunchedEffect(session.started) {
+                    while (session.busy) { seconds = (System.nanoTime() - session.started) / 100_000_000; kotlinx.coroutines.delay(200) }
+                }
+                Text(session.question,style = MaterialTheme.typography.bodyMedium)
+                Row(verticalAlignment = Alignment.CenterVertically) {
+                    Text("${session.stage} · ${seconds / 10}.${seconds % 10} 秒", Modifier.weight(1f), color = colors.primary)
+                    TextButton({ session.stop() }) { Text("停止") }
+                }
                 LinearProgressIndicator(Modifier.fillMaxWidth())
+                (session.candidate?.items ?: session.pendingRows).forEach { part -> Text("${part.name} · ${part.quantity.display()}${part.unit} · ${part.cpf!!.displaySlash()} g", style = MaterialTheme.typography.bodyMedium) }
+                if (session.summary.isNotBlank()) Text(session.summary, style = MaterialTheme.typography.bodySmall)
+                if (session.streamText.isNotBlank()) Text(session.streamText.visibleReply())
+                if (session.canInterrupt) Text("插话将停止本次生成，带上补充重新请求，可能再次计费。", style = MaterialTheme.typography.bodySmall)
+            } else if (session.streamText.isNotBlank()) {
+                Text("未完成 · 仅供查看", style = MaterialTheme.typography.labelMedium)
+                Text(session.streamText.visibleReply(), style = MaterialTheme.typography.bodyMedium)
             }
             if (session.error.isNotEmpty()) Surface(color = colors.errorContainer,shape = MaterialTheme.shapes.medium) { Text(session.error,Modifier.padding(14.dp),style = MaterialTheme.typography.bodyMedium) }
+            if (session.retryable && session.draft.isNotBlank()) TextButton({ session.send() }, enabled = session.loading == 0) { Text("重新发送草稿") }
             Spacer(Modifier.height(4.dp))
         }
+        if (!follow && scroll.canScrollForward && (session.busy || session.chat.turns.isNotEmpty())) TextButton({
+            follow = true; scrollScope.launch { scroll.scrollTo(scroll.maxValue) }
+        }, Modifier.align(Alignment.CenterHorizontally)) { Text("回到底部 ↓") }
         Surface(shape = RoundedCornerShape(26.dp),modifier = Modifier.padding(top = 8.dp,bottom = 12.dp),color = colors.surface,
             border = BorderStroke(if (composing) 1.5.dp else 1.dp,rim),shadowElevation = 2.dp) {
             Column(Modifier.padding(horizontal = 9.dp,vertical = 5.dp)) {
                 if (session.loading > 0) LinearProgressIndicator()
-                Photos(session.photos) { if (!session.busy) { session.photos -= it; context.photoDraft(it).delete() } }
+                Photos(session.photos, session::removePhoto)
                 if (session.refs.isNotEmpty()) Row(Modifier.horizontalScroll(rememberScrollState()),horizontalArrangement = Arrangement.spacedBy(6.dp)) {
-                    session.refs.forEach { ref -> InputChip(true,{ session.refs -= ref },{ Text("${ref.label.take(20)} ×") },enabled = !session.busy) }
+                    session.refs.forEach { ref -> InputChip(true,{ session.selectRefs(session.refs - ref) },{ Text("${ref.label.take(20)} ×") }) }
                 }
                 TextField(session.draft,{ if (it.endsWith("@") && it.length > session.draft.length) choose = true else session.draft = it },
-                    placeholder = { Text(if (session.photos.isEmpty()) "问问饮食，或用 @ 引用资料" else "补充份量或剩菜情况…") },
-                    enabled = !session.busy,modifier = Modifier.fillMaxWidth().onFocusChanged { composing = it.isFocused }, maxLines = 4,
+                    placeholder = { Text(if (session.busy) "补充或纠正这次提问…" else if (session.photos.isEmpty()) "问问饮食，或用 @ 引用资料" else "补充份量或剩菜情况…") },
+                    modifier = Modifier.fillMaxWidth().onFocusChanged { composing = it.isFocused }, maxLines = 4,
                     shape = MaterialTheme.shapes.large,
                     colors = TextFieldDefaults.colors(focusedContainerColor = Color.Transparent,unfocusedContainerColor = Color.Transparent,
                         disabledContainerColor = Color.Transparent,focusedIndicatorColor = Color.Transparent,
                         unfocusedIndicatorColor = Color.Transparent,disabledIndicatorColor = Color.Transparent,
                         focusedPlaceholderColor = colors.onSurfaceVariant,unfocusedPlaceholderColor = colors.onSurfaceVariant))
                 CompositionLocalProvider(LocalContentColor provides colors.secondary) {
-                Row(verticalAlignment = Alignment.CenterVertically) {
+                Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically) {
+                    Row(Modifier.weight(1f).horizontalScroll(rememberScrollState())) {
                     IconButton(camera,enabled = session.canAddPhoto,modifier = Modifier.semantics { contentDescription = "拍照" }) { Glyph(MealGlyph.Camera) }
                     IconButton({ picker.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly)) },enabled = session.canAddPhoto,
                         modifier = Modifier.semantics { contentDescription = "相册" }) { Glyph(MealGlyph.Image) }
-                    IconButton({ filePicker.launch(arrayOf("text/*","application/markdown")) },enabled = !session.busy,modifier = Modifier.semantics { contentDescription = "文件" }) { Glyph(MealGlyph.File) }
-                    IconButton({ choose = true },enabled = !session.busy,modifier = Modifier.semantics { contentDescription = "引用资料" }) { Glyph(MealGlyph.Link) }
-                    Spacer(Modifier.weight(1f))
-                    if (session.busy) TextButton({ session.job?.cancel() }) { Text("停止") }
+                    IconButton({ filePicker.launch(arrayOf("text/*","application/markdown")) },modifier = Modifier.semantics { contentDescription = "文件" }) { Glyph(MealGlyph.File) }
+                    IconButton({ choose = true },modifier = Modifier.semantics { contentDescription = "引用资料" }) { Glyph(MealGlyph.Link) }
+                    var intensity by remember { mutableStateOf(false) }
+                    Box {
+                        IconButton({ intensity = true },Modifier.semantics { contentDescription = "本轮思考强度" }) { Glyph(MealGlyph.Scale) }
+                        DropdownMenu(intensity, { intensity = false }) {
+                            val available = remember(session.options.service) { ProbeHistory(context) }
+                            effortOptions.keys.forEach { key ->
+                                val service = session.options.service.copy(effort = key)
+                                val enabled = key == "自动" || service.forTask("", session.photos.isNotEmpty(), available.read(service)).effort == key
+                                DropdownMenuItem({ Text(if (enabled) key else "$key · 在设置中检测") }, {
+                                    intensity = false
+                                    if (enabled) session.effort = key else settings()
+                                })
+                            }
+                        }
+                    }
+                    }
+                    if (session.busy) FilledIconButton({ session.send() }, enabled = session.canInterrupt) { Icon(Icons.AutoMirrored.Filled.Send,"插话") }
                     else FilledIconButton({
                         val phrase = session.draft.trim()
                         val memory = Regex("^(?:请|帮我)?记住[，,：: ]*(.+)").matchEntire(phrase)?.groupValues?.last()
-                        if (memory != null && session.photos.isEmpty() && memory.length <= 300) {
+                        if (!session.awaitingAnswers && memory != null && session.photos.isEmpty() && memory.length <= 300) {
                             val category = when {
                                 listOf("过敏","不吃","忌口","不耐受").any { it in memory } -> "忌口与限制"
                                 listOf("点","早餐","午餐","晚餐","时间").any { it in memory } -> "作息习惯"
                                 "目标" in memory -> "个人目标"
                                 else -> "饮食喜好"
                             }
-                            val f = session.personal
-                            runCatching {
-                                val prior = f.memory().getValue(category)
-                                if (memory in prior) feedback("已在记忆中") else {
-                                    f.remember(category,prior+memory)
-                                    memorySaved("已记住 · $category") {
-                                        runCatching { f.remember(category,f.memory().getValue(category)-memory) }
-                                            .onFailure { session.error = "未能撤销，请在记忆管理中移除" }
-                                    }
-                                }
-                                session.draft = ""
-                            }.onFailure { session.error = "记忆未保存，请重试" }
+                            saveFact(Proposal.Fact(category, memory), "主动记住")
                         } else session.send()
-                    },enabled = session.loading == 0 && (session.photos.isNotEmpty() || session.draft.isNotBlank()),
+                    },enabled = !state.busy && session.loading == 0 && session.questions.isEmpty() && (session.photos.isNotEmpty() || session.draft.isNotBlank()),
                         colors = IconButtonDefaults.filledIconButtonColors(containerColor = colors.primary,contentColor = colors.onPrimary,
                             disabledContainerColor = colors.surfaceContainerHigh,disabledContentColor = colors.outline)) { Icon(Icons.AutoMirrored.Filled.Send,"发送") }
                 }
@@ -324,5 +391,6 @@ fun AssistantScreen(model: DayModel,state: AppUiState,camera: () -> Unit,setting
         }
     }
     if (history) ChatHistory(session) { history = false }
+    if (memoryOpen) MemoryDialog(model) { memoryOpen = false }
     if (choose) ReferenceChooser(model,state) { choose = false }
 }

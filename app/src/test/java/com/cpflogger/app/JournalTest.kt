@@ -599,7 +599,7 @@ class JournalTest {
     }
 
     @Test
-    fun legacyV1UpgradeAndIdempotentImportWorkCleanly() {
+    fun unsupportedJournalIsRejectedWithoutTouchingOriginal() {
         val v1Content = """
             <!-- cpf:day-v1 2026-12-05 1.20 2000 5/3/2 -->
             # 2026-12-05
@@ -612,22 +612,14 @@ class JournalTest {
             ---
             第二条线也保留
         """.trimIndent()
-        val decoded = DayMarkdown.decode(v1Content)
-        assertEquals(LocalDate.of(2026, 12, 5), decoded.date)
-        assertEquals(1, decoded.meals.size)
-        assertEquals("牛肉饭", decoded.meals.first().note)
-        assertTrue(decoded.note.contains("第二条线也保留"))
-
-        val journal1 = Journal(folder.newFolder("j1"))
-        journal1.update(decoded.date) { decoded }
-        val exported = journal1.exportAllMarkdownFiles()
-
-        val journal2 = Journal(folder.newFolder("j2"))
-        journal2.importMarkdownMap(exported)
-        // Re-importing identical folder is idempotent (meal count stays 1, no conflicts)
-        val secondImport = journal2.importMarkdownMap(exported)
-        assertTrue(secondImport.conflicts.isEmpty())
-        assertEquals(1, journal2.load(decoded.date).meals.size)
+        val journal = Journal(folder.root)
+        val path = "journal/2026/12/2026-12-05.md"
+        val file = File(folder.root, path)
+        file.parentFile!!.mkdirs()
+        file.writeText(v1Content)
+        assertThrows(IllegalArgumentException::class.java) { journal.update(LocalDate.parse("2026-12-05")) { it.copy(note = "test") } }
+        assertThrows(IllegalArgumentException::class.java) { journal.importMarkdownMap(mapOf(path to v1Content)) }
+        assertEquals(v1Content, file.readText())
     }
 
     @Test
@@ -672,19 +664,19 @@ class JournalTest {
     }
 
     @Test
-    fun scoredMealsSurviveBackupAndUseOnlyRatedMealsInDailyAverages() {
+    fun scoredItemsSurviveBackupAndUseIndependentMetrics() {
         val journal = Journal(folder.newFolder("ratings"))
         val meal = meal("60/30/10 #午饭", "12:00", "1.2")
         val first = parseMeal("60/30/10 | 膳食纤维评分:0 盐评分:5 氨基酸评分:3")!!.extras
         val second = parseMeal("30/15/5 | 膳食纤维评分:3")!!.extras
         journal.update(date) {
-            it.put(meal.copy(extras = first))
-                .put(meal.copy(id = UUID.randomUUID(), extras = second))
-                .put(meal.copy(id = UUID.randomUUID(), extras = parseMealExtras("纤维:4g 盐:2g")))
+            it.put(meal.editContent(meal.content().copy(extras = first)))
+                .put(meal.copy(id = UUID.randomUUID()).editContent(meal.content().copy(extras = second)))
+                .put(meal.copy(id = UUID.randomUUID()).editContent(meal.content().copy(extras = parseMealExtras("纤维:4g 盐:2g"))))
         }
         val restored = Journal(folder.newFolder("restored"))
         restored.importMarkdownMap(journal.exportAllMarkdownFiles())
-        val expected = mapOf(MealMetric.FIBER to 2, MealMetric.SALT to 5, MealMetric.AMINO to 3)
+        val expected = mapOf(MealMetric.FIBER to 4, MealMetric.SALT to 5, MealMetric.AMINO to 3)
         assertEquals(expected, restored.listDaySummaries().single().dailyScores)
         val saved = restored.load(date).meals.single { it.id == meal.id }
         assertEquals(first, parseMeal(saved.toEditableInput())!!.extras)
@@ -693,7 +685,7 @@ class JournalTest {
         }
         assertEquals(listOf("偏少", "偏少", "适中", "适中", "偏多", "偏多"),
             (0..5).map { ScoreBand.of(it).label })
-        restored.update(date) { it.put(saved.copy(extras = second)) }
+        restored.update(date) { it.put(saved.editContent(saved.content().copy(extras = second))) }
         assertEquals(1, restored.importMarkdownMap(journal.exportAllMarkdownFiles()).conflicts.size)
     }
 

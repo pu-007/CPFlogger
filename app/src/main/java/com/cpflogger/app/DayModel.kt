@@ -40,6 +40,7 @@ data class AppUiState(
     val sevenDayPoints: List<SparklinePoint> = emptyList(),
     val weeklyCardioReview: WeeklyCardioReview? = null,
     val library: List<LibraryItem> = emptyList(),
+    val foods: List<FoodProfile> = emptyList(),
     val summaries: List<DaySummary> = emptyList(),
     val plans: List<PlanEntry> = emptyList(),
     val measurements: List<MeasurementEntry> = emptyList(),
@@ -58,7 +59,7 @@ data class AppUiState(
     val busy: Boolean = false,
     val error: String = "",
 ) {
-    val today: LocalDate get() = LocalDate.now()
+    val today: LocalDate get() = java.time.LocalDateTime.now().dietDate(preferences.dayBoundary)
     val isToday: Boolean get() = selectedDate == today
     val activePlan: PlanEntry?
         get() = EffectivePlanResolver.planEffectiveOn(plans, selectedDate)
@@ -73,6 +74,11 @@ data class AppUiState(
 }
 
 class DayModel(private val app: Application) : AndroidViewModel(app) {
+    private val baskets = mutableMapOf<LocalDate, List<FoodItem>>()
+    fun basket(date: LocalDate): List<FoodItem> = baskets[date].orEmpty()
+    fun rememberBasket(date: LocalDate, items: List<FoodItem>) {
+        if (items.isEmpty()) baskets.remove(date) else baskets[date] = items
+    }
     internal val journal = Journal(app.filesDir)
     internal val referenceRepo = ReferenceRepository(app, journal)
 
@@ -82,7 +88,7 @@ class DayModel(private val app: Application) : AndroidViewModel(app) {
     val state = _state.asStateFlow()
 
     init {
-        refreshAll(LocalDate.now())
+        refreshAll(initial = true)
     }
 
     fun navigate(route: MainRoute) {
@@ -110,6 +116,7 @@ class DayModel(private val app: Application) : AndroidViewModel(app) {
                     selectedDate = date,
                     day = loadedDay,
                     library = journal.library(),
+                    foods = journal.foods(),
                     summaries = allSummaries,
                     plans = plans,
                     measurements = measurements,
@@ -126,13 +133,14 @@ class DayModel(private val app: Application) : AndroidViewModel(app) {
         }
     }
 
-    fun refreshAll(date: LocalDate = _state.value.selectedDate) {
+    fun refreshAll(requested: LocalDate = _state.value.selectedDate, initial: Boolean = false) {
         viewModelScope.launch {
             runIo(isWrite = false) {
                 val plans = journal.loadPlans()
                 val measurements = journal.loadMeasurements()
                 val prefs = journal.loadPreferences()
                 val prompt = journal.loadPrompt()
+                val date = if (initial) java.time.LocalDateTime.now().dietDate(prefs.dayBoundary) else requested
                 val loadedDay = journal.load(date)
                 val allSummaries = journal.listDaySummaries()
                 val spark = buildSevenDaySparkline(date, loadedDay, allSummaries, plans, measurements)
@@ -142,6 +150,7 @@ class DayModel(private val app: Application) : AndroidViewModel(app) {
                     selectedDate = date,
                     day = loadedDay,
                     library = journal.library(),
+                    foods = journal.foods(),
                     summaries = allSummaries,
                     plans = plans,
                     measurements = measurements,
@@ -192,12 +201,13 @@ class DayModel(private val app: Application) : AndroidViewModel(app) {
         date: LocalDate = _state.value.selectedDate,
         change: (Day) -> Day,
         draftPhotos: List<java.util.UUID> = emptyList(),
+        starred: Set<java.util.UUID> = emptySet(),
         done: (Day) -> Unit = {},
     ) {
         viewModelScope.launch {
             var saved: Day? = null
             val ok = runIo(isWrite = true) {
-                val next = journal.update(date, draftPhotos.associateWith { app.photoDraft(it) }, change)
+                val next = journal.updateWithFavorites(date, draftPhotos.associateWith { app.photoDraft(it) }, starred, change)
                 saved = next
                 reloadAfterWrite(date, next)
             }
@@ -210,6 +220,33 @@ class DayModel(private val app: Application) : AndroidViewModel(app) {
         viewModelScope.launch {
             if (runIo(true) {
                 journal.applyChanges(changes)
+                val date = _state.value.selectedDate
+                reloadAfterWrite(date, journal.load(date))
+            }) done()
+        }
+    }
+
+    fun previewFood(old: FoodProfile?, next: FoodProfile, mergeInto: FoodProfile? = null, done: (FoodPreview) -> Unit) {
+        viewModelScope.launch {
+            var preview: FoodPreview? = null
+            if (runIo(false) { preview = journal.previewFood(old, next, mergeInto) }) done(requireNotNull(preview))
+        }
+    }
+
+    fun reviseMetadata(changes: List<MetadataChange>, failed: () -> Unit, done: () -> Unit = {}) {
+        viewModelScope.launch {
+            if (runIo(true) {
+                journal.reviseMetadata(changes)
+                val date = _state.value.selectedDate
+                reloadAfterWrite(date, journal.load(date))
+            }) done() else failed()
+        }
+    }
+
+    fun commitFood(preview: FoodPreview, selected: Set<java.util.UUID>, done: () -> Unit) {
+        viewModelScope.launch {
+            if (runIo(true) {
+                journal.commitFood(preview, selected)
                 val date = _state.value.selectedDate
                 reloadAfterWrite(date, journal.load(date))
             }) done()
@@ -519,6 +556,7 @@ class DayModel(private val app: Application) : AndroidViewModel(app) {
             day = updatedDay,
             pendingWeightSuggestion = suggestion,
             library = journal.library(),
+            foods = journal.foods(),
             summaries = summaries,
             plans = plans,
             measurements = measurements,
@@ -534,10 +572,19 @@ class DayModel(private val app: Application) : AndroidViewModel(app) {
         return try {
             withContext(Dispatchers.IO) { block() }
             true
-        } catch (_: Exception) {
-            _state.value = _state.value.copy(
-                error = if (isWrite) "这次没存好，请再试一次。" else "这页暂时打不开，原文件还在。"
-            )
+        } catch (cancelled: kotlinx.coroutines.CancellationException) {
+            throw cancelled
+        } catch (failure: Exception) {
+            val message = failure.message.orEmpty()
+            val reason = when {
+                message.matches(Regex("[0-9]{4}-[0-9]{2}-[0-9]{2}\\.md：.*")) -> message.substringBefore('：') + "：日记格式有误或版本不受支持，原文件还在。"
+                message.startsWith("不支持此") -> "当前版本无法读取这份数据，已保留原件。"
+                message.startsWith("关联记录有变化") || message.startsWith("食物档案已变化") -> "关联记录有变化，请重新预览后保存。"
+                message == "该时段已有餐次" -> "这个时段已标记跳过或已有餐次，请先核对时段。"
+                isWrite -> "这次没存好，请再试一次。"
+                else -> "这页暂时打不开，原文件还在。"
+            }
+            _state.value = _state.value.copy(error = reason)
             false
         } finally {
             if (isWrite) _state.value = _state.value.copy(busy = false)

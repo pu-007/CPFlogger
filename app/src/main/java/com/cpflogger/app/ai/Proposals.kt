@@ -61,7 +61,7 @@ fun Journal.applyChanges(changes: List<Proposal.Change>) = synchronized(this) {
         val original = load(date)
         require(list.all { change -> original.meals.any(change.before::sameRecord) })
         val next = list.fold(original) { day,item ->
-            if (item.after == null) day.copy(meals = day.meals.filterNot { it.id == item.before.id }) else day.put(item.before.editContent(item.after))
+            if (item.after == null) day.removeMeal(item.before.id) else day.put(item.before.editContent(item.after))
         }
         dayFile(date) to DayMarkdown.encode(next)
     }
