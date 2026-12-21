@@ -15,7 +15,7 @@
 4. **强制维护 `CHANGELOG.md`（绑定 Git 提交哈希）**：
    - 每次发布新版本前，必须在仓库根目录 [`CHANGELOG.md`](CHANGELOG.md) 中记录该版本的所有功能变化、修复项，并**逐条或按版本列出对应的 Git 提交短哈希与提交说明**，确保每个版本演进可精确溯源。
 5. **固定发布工作流**
-   1. 更新 `docs/PROCESS.md`，复查受影响的按钮和存储路径。覆盖同日多次记录、重新打开、同格式备份往返、冲突保留及不支持的版本安全拒绝。用 `just test` 运行回归测试，`just install-debug` 安装后核对改动的界面。
+   1. 更新 `docs/PROCESS.md`，复查受影响的按钮和存储路径。覆盖同日多次记录、重新打开、同格式备份往返、冲突保留及不支持的版本安全拒绝。用 `just test` 运行回归测试，模拟器用 `just emu-run`，ARM64 真机用 `just install-debug`，核对改动的界面。
    2. 提交功能和修复，再将提交短哈希及用户可见变化写入 `CHANGELOG.md`，同步 README 与受影响的设计文档并提交。用 `git status --short` 确认待发布源码已提交。
    3. `just release-github <版本>` 更新 VERSION，运行 `just check`（差异、测试、构建和 APK 校验），创建版本提交及带注释标签，原子推送当前分支和标签，再创建 GitHub Release。正文取自该版 changelog。仅准备本地标签可用 `just release <版本>`。
    4. 发布脚本核对包名、入口、版本、既有签名证书和远端附件的 SHA-256。用 `just verify-release <版本>` 可随时复核。新标签推送后若 Release 暂时查询不到，同一提交重跑发布会创建缺失的 Release；上传中断后会补齐附件。已有附件摘要不符时须检查原因。
@@ -24,6 +24,14 @@
 
 
 ---
+
+### 本机 Android 开发与验收
+
+- 从仓库根目录运行 `just`。本机 Zsh 使用 JDK 21（`/usr/lib/jvm/java-21-openjdk`），`ANDROID_HOME` 和 `ANDROID_SDK_ROOT` 均为 `/opt/android-sdk`。新终端执行 `just doctor` 检查 JDK、SDK、ADB、KVM 与 AVD。旧会话先 `exec zsh`；非交互任务可用 `zsh -ic 'just doctor'`。使用仓库 Gradle Wrapper，不提交 `local.properties` 或本机绝对路径配置，不用 sudo 构建。
+- 编译平台 37.0，目标 API 36。复用 `CPF_QA37`（Pixel 6，API 37 Google APIs x86_64），应用 `com.cpflogger.app`。`just emulator` 默认无窗口冷启动或复用运行实例，首次启动需要窗口时用 `EMU_WINDOW=1 just emulator`。不会加载或保存快速启动快照，应用数据仍保留。
+- `just emu-build` 仅构建 x86_64 Debug；`just emu-install` 启动并覆盖安装；`just emu-run` 还会打开应用。Debug 使用 `-PcpfDebugAbi=x86_64`，不影响 `just build` 的 ARM64 Release。发布前用 `just check`，不要把模拟器 APK 当发布包。
+- `just screenshot` 输出 PNG 路径，`just logs` 跟踪当前应用主进程，重启应用后重新执行。启动日志与截图在 `${XDG_CACHE_HOME:-~/.cache}/android-qa/CPF_QA37/`。仅用合成记录验收，不提交私密截图、日志或密钥。改动后按范围运行 `just test`、`just lint`，交代实际验证的设备、界面和未验证项。
+- 模拟器命令逐次匹配 AVD 名并忽略 `ANDROID_SERIAL`，不固定端口。手动调试先用 `adb devices -l`、`adb -s <序列号> emu avd name` 核对，真机安装用 `ANDROID_SERIAL=<序列号> just install-debug`。结束自己启动的实例用 `just emulator-stop`。不要新建验收副本、清空数据、卸载应用或删除 `~/.android/debug.keystore` 和 ADB 授权。签名冲突先查证书。
 
 ## 1. AI-Native & AI-Friendly · 人也好用
 

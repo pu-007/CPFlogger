@@ -17,7 +17,6 @@ android {
         require(code in 1..2_100_000_000)
         versionCode = code.toInt()
         versionName = releaseVersion
-        ndk { abiFilters += "arm64-v8a" }
     }
     sourceSets {
         getByName("main").assets.directories.add("../reference")
@@ -27,7 +26,17 @@ android {
         ignoreAssetsPatterns += listOf("!好人松松-src", "!*.mp4", "!*.xlsx", "!*.srt", "!*Zone.Identifier*")
     }
     buildFeatures { compose = true }
-    buildTypes { release { signingConfig = signingConfigs.getByName("debug") } }
+    buildTypes {
+        debug {
+            val debugAbi = providers.gradleProperty("cpfDebugAbi").getOrElse("arm64-v8a")
+            require(debugAbi in setOf("arm64-v8a", "x86_64"))
+            ndk { abiFilters += debugAbi }
+        }
+        release {
+            ndk { abiFilters += "arm64-v8a" }
+            signingConfig = signingConfigs.getByName("debug")
+        }
+    }
 }
 
 dependencies {

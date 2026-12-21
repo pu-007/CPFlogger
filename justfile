@@ -1,5 +1,10 @@
 gradle := env("GRADLE", "./gradlew")
 version := trim(read("VERSION"))
+export PROJECT_AVD := "CPF_QA37"
+export PROJECT_PACKAGE := "com.cpflogger.app"
+export PROJECT_APK := "app/build/outputs/apk/debug/app-debug.apk"
+
+import 'scripts/emulator.just'
 
 # 列出常用命令
 default:
@@ -9,9 +14,16 @@ default:
 test:
     "{{gradle}}" :app:testDebugUnitTest
 
+lint:
+    "{{gradle}}" :app:lintDebug
+
+emu-build:
+    "{{gradle}}" :app:assembleDebug -PcpfDebugAbi=x86_64
+
 # 在已连接的设备或模拟器上安装调试版
 install-debug:
-    "{{gradle}}" :app:installDebug
+    "{{gradle}}" :app:assembleDebug
+    "${ADB:-adb}" install -r "$PROJECT_APK"
 
 # 构建当前版本 APK
 build:
