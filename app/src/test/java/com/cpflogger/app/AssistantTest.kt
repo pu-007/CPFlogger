@@ -80,6 +80,17 @@ class AssistantTest {
         assertTrue("多角度" in context().build("",emptyList(),true).first)
     }
 
+    @Test fun reviewPromptOmitsUnrelatedFormatsButPreservesRestrictions() {
+        seed()
+        val review = context().build("复盘本周", emptyList(), false)
+        assertTrue("不吃花生" in review.second)
+        assertTrue("记录 2 天" in review.second)
+        assertFalse("修改 日期" in review.first)
+        assertFalse("60/30/10 #菜名" in review.first)
+        assertFalse("记餐和估餐使用 preview_meal" in review.first)
+        assertTrue("修改 日期" in context().build("修改今天的餐次", emptyList(), false).first)
+    }
+
     @Test fun disabledToolsGiveOnlyTextAdviceEvenForPhotosAndTwoMealRecommendations() {
         val question = "估算这餐，推荐健康版和放纵版，整理饮食库，记住我的喜好"
         val assistant = context(AiOptions(service = Service(tools = false)))

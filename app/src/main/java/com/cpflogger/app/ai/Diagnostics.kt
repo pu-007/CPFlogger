@@ -60,7 +60,7 @@ internal data class Probe(val label: String, val result: String, val total: Long
 }
 
 internal fun Service.probeKey(): String {
-    val description = listOf(base.trimEnd('/'), token, model, vision, protocol, tools).joinToString("\u0000")
+    val description = listOf(base.trimEnd('/'), token, model, vision, protocol, tools, stream).joinToString("\u0000")
     return java.util.Base64.getUrlEncoder().withoutPadding().encodeToString(java.security.MessageDigest.getInstance("SHA-256").digest(description.toByteArray()))
 }
 
@@ -90,7 +90,7 @@ internal fun Service.forTask(query: String, hasImages: Boolean, reports: List<Pr
     val separatedVision = hasImages && vision.isNotBlank() && vision != model
     val observed = reports.lastOrNull { (it.label == "图片") == separatedVision && it.response != null }
     val wire = if (protocol == "自动") observed?.protocol ?: "Responses" else protocol
-    val verified = reports.filter { it.protocol == wire }
+    val verified = reports.filter { it.protocol == wire && (!separatedVision || it.label == "图片") }
     val requested = when {
         separatedVision -> "自动"
         effort != "自动" -> effort
@@ -101,14 +101,15 @@ internal fun Service.forTask(query: String, hasImages: Boolean, reports: List<Pr
     }
     val effective = if (verified.any { it.label == "强度" && it.confirmed == effortOptions[requested] }) requested else "自动"
     val noStream = !separatedVision && verified.any { it.label == "流式" && it.result in listOf("未收到正文增量", "服务不支持这项能力") }
-    return copy(protocol = if (wire == "Chat") wire else protocol, effort = effective, stream = stream && !noStream)
+    val noTools = verified.any { it.label == "工具" && it.result == "服务不支持这项能力" }
+    return copy(protocol = if (wire == "Chat") wire else protocol, effort = effective, stream = stream && !noStream, tools = tools && !noTools)
 }
 
 private class ProbeInterrupted : CancellationException()
 
 internal suspend fun Service.probe(kind: String, photo: (String) -> ByteArray): Probe {
     val config = copy(tools = kind == "工具" || kind == "图片" && tools,
-        stream = kind in listOf("流式", "插话") || kind == "图片" && stream,
+        stream = kind in listOf("文字", "流式", "插话") || kind == "图片" && stream,
         effort = if (kind == "强度") effort.takeUnless { it == "自动" } ?: "轻度" else "自动")
     val started = System.nanoTime()
     val timing = Timing()
@@ -119,7 +120,7 @@ internal suspend fun Service.probe(kind: String, photo: (String) -> ByteArray): 
         val prompt = when (kind) {
             "图片" -> "请只回复图中的四位数字。"
             "工具" -> "请调用 guide 工具，参数 query 为 test，成功后回复 OK"
-            "流式" -> "请从一数到二十，用中文数字，逗号分隔。"
+            "文字", "流式" -> "请从一数到二十，用中文数字，逗号分隔。"
             "插话" -> "请逐行列出一到三十的数字。"
             else -> "只回复 OK"
         }
@@ -137,7 +138,8 @@ internal suspend fun Service.probe(kind: String, photo: (String) -> ByteArray): 
             }
         }
         val input = if (interrupted) "$prompt\n更正：不要列数字，只回复 OK" else prompt
-        val answer = if (kind == "插话" && !interrupted) "" else client.ask("连接测试", emptyList(), input, images, timing::accept) { name, query ->
+        val answer = if (kind == "插话" && !interrupted) "" else client.ask("连接测试", emptyList(), input, images, timing::accept,
+            toolNames = setOf("guide")) { name, query ->
             if (name == "guide" && query == "test") called = true
             "OK"
         }
@@ -149,7 +151,8 @@ internal suspend fun Service.probe(kind: String, photo: (String) -> ByteArray): 
             kind == "流式" && timing.firstMillis == null -> "未收到正文增量"
             kind == "强度" && timing.effort != effortOptions[config.effort] -> "服务未确认强度"
             kind == "强度" -> "已确认${config.effort}"
-            kind == "文字" && !answer.contains("OK", true) -> "未收到预期回复"
+            kind == "文字" && answer.isBlank() -> "未收到预期回复"
+            kind == "文字" && timing.firstMillis == null -> "已返回完整回复，未收到正文增量"
             else -> "通过"
         }
     } catch (failure: Exception) {

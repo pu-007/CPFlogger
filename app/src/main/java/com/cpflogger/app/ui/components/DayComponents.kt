@@ -433,6 +433,7 @@ fun DualAddBottomBar(
     ai: Boolean,
     onLibrary: () -> Unit,
     onManualInput: () -> Unit,
+    onAlbum: () -> Unit = {},
 ) {
     val imeBottom = WindowInsets.ime.asPaddingValues().calculateBottomPadding()
     if (imeBottom > 40.dp) return
@@ -448,14 +449,18 @@ fun DualAddBottomBar(
         Row(Modifier.widthIn(max = 520.dp).fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(12.dp)) {
             Button(onClick = onSmartPaste, enabled = enabled, shape = RoundedCornerShape(14.dp),
                 contentPadding = PaddingValues(8.dp), modifier = Modifier.weight(1f).heightIn(min = 50.dp)) {
-                ActionLabel(if (ai) MealGlyph.Camera else MealGlyph.Paste,when { compact && ai -> "拍照"; compact -> "粘贴"; ai -> "拍照记录"; else -> "智能粘贴" })
+                ActionLabel(if (ai) MealGlyph.Camera else MealGlyph.Paste,when { ai -> "拍照"; compact -> "粘贴"; else -> "智能粘贴" })
+            }
+            if (ai) FilledTonalButton(onClick = onAlbum, enabled = enabled, shape = RoundedCornerShape(14.dp),
+                contentPadding = PaddingValues(8.dp), modifier = Modifier.weight(1f).heightIn(min = 50.dp)) {
+                ActionLabel(MealGlyph.Image, "相册")
             }
             FilledTonalButton(onClick = onManualInput, enabled = enabled, shape = RoundedCornerShape(14.dp),
                 colors = ButtonDefaults.filledTonalButtonColors(containerColor = accents.proteinLight,contentColor = accents.proteinDeep),
                 contentPadding = PaddingValues(8.dp), modifier = Modifier.weight(1f).heightIn(min = 50.dp)) {
-                ActionLabel(MealGlyph.Edit,when { compact && ai -> "文字"; compact -> "手填"; ai -> "文字记录"; else -> "手动输入" })
+                ActionLabel(MealGlyph.Edit,when { ai -> "文字"; compact -> "手填"; else -> "手动输入" })
             }
-            FilledTonalIconButton(onClick = onLibrary,enabled = enabled,
+            if (!ai) FilledTonalIconButton(onClick = onLibrary,enabled = enabled,
                 colors = IconButtonDefaults.filledTonalIconButtonColors(containerColor = accents.fatLight,contentColor = accents.fatDeep),
                 modifier = Modifier.size(50.dp).semantics { contentDescription = "饮食库" }) {
                 Glyph(MealGlyph.Bowl)

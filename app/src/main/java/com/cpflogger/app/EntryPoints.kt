@@ -111,6 +111,12 @@ fun Context.pin(route: String) {
 
 fun Context.attachment(id: UUID) = File(filesDir,"attachments/$id.jpg")
 fun Context.photoDraft(id: UUID) = File(cacheDir,"meal-drafts/$id.jpg")
+internal fun cleanCameraOutputs(cache: File, pending: String?, now: Long = System.currentTimeMillis()) {
+    File(cache, "system-camera").listFiles().orEmpty().filter {
+        it.isFile && it.name.matches(Regex("[0-9a-f-]{36}\\.jpg")) && it.name != "$pending.jpg" &&
+            it.lastModified() < now - 24 * 60 * 60 * 1000L
+    }.forEach { it.delete() }
+}
 fun Context.compressedPhoto(source: ImageDecoder.Source): UUID {
     val bitmap = ImageDecoder.decodeBitmap(source) { decoder, info, _ ->
         val max = maxOf(info.size.width,info.size.height)
@@ -131,20 +137,63 @@ fun Context.compressedPhoto(source: ImageDecoder.Source): UUID {
 @Composable
 fun rememberCapture(session: AssistantSession): () -> Unit {
     val context = LocalContext.current
+    val prefs = remember { context.getSharedPreferences("camera", Context.MODE_PRIVATE) }
     var opened by rememberSaveable { mutableStateOf<String?>(null) }
-    if (opened == session.chat.id.toString() && session.options.enabled) MealCamera(session) { opened = null }
-    fun launchCamera() {
-        session.error = ""
-        opened = session.chat.id.toString()
+    var pendingId by rememberSaveable { mutableStateOf<String?>(null) }
+    var pendingOwner by rememberSaveable { mutableStateOf<String?>(null) }
+    var permissionOwner by rememberSaveable { mutableStateOf<String?>(null) }
+    var permissionSystem by rememberSaveable { mutableStateOf(false) }
+    LaunchedEffect(Unit) {
+        val pending = pendingId
+        withContext(Dispatchers.IO) { cleanCameraOutputs(context.cacheDir, pending) }
     }
+    val capture = rememberLauncherForActivityResult(TakePicture()) { success ->
+        val id = pendingId
+        val owner = pendingOwner
+        pendingId = null; pendingOwner = null
+        if (id != null) {
+            val file = File(context.cacheDir, "system-camera/$id.jpg")
+            if (success && file.length() > 0 && session.options.enabled && owner == session.photoOwner) {
+                session.addPhoto(ImageDecoder.createSource(file), file, saveOriginal = prefs.getBoolean("gallery", true))
+            } else file.delete()
+        }
+    }
+    fun nativeCapture() {
+        if (!session.options.enabled || !session.canAddPhoto || pendingId != null) return
+        val id = UUID.randomUUID().toString()
+        val file = File(context.cacheDir, "system-camera/$id.jpg")
+        file.parentFile?.mkdirs()
+        pendingId = id; pendingOwner = session.photoOwner
+        val uri = androidx.core.content.FileProvider.getUriForFile(context, "${context.packageName}.camera", file)
+        runCatching { capture.launch(uri) }.onFailure {
+            pendingId = null; pendingOwner = null; file.delete()
+            prefs.edit().putBoolean("system", false).apply()
+            session.error = "系统相机未能打开，可用连拍或相册"
+        }
+    }
+    fun launchCamera() { session.error = ""; opened = session.photoOwner }
     val permission = rememberLauncherForActivityResult(RequestPermission()) { granted ->
-        if (granted) launchCamera() else session.error = "未授权拍照。可重试、在系统设置中授权，或从相册选图。"
+        val owner = permissionOwner
+        permissionOwner = null
+        if (owner == session.photoOwner && session.options.enabled) {
+            if (granted && session.canAddPhoto) {
+                if (permissionSystem) nativeCapture() else launchCamera()
+            } else if (!granted) session.error = "未授权拍照，可在系统设置中授权，或从相册选图。"
+        }
     }
-    return {
-        val camera = android.Manifest.permission.CAMERA
-        if (context.checkSelfPermission(camera) == android.content.pm.PackageManager.PERMISSION_GRANTED) launchCamera()
-        else permission.launch(camera)
+    fun openCamera(system: Boolean) {
+        if (!session.options.enabled || !session.canAddPhoto) return
+        prefs.edit().putBoolean("system", system).apply()
+        if (context.checkSelfPermission(android.Manifest.permission.CAMERA) != android.content.pm.PackageManager.PERMISSION_GRANTED) {
+            permissionOwner = session.photoOwner
+            permissionSystem = system
+            permission.launch(android.Manifest.permission.CAMERA)
+        } else if (system) nativeCapture() else launchCamera()
     }
+    if (opened == session.photoOwner && session.options.enabled) {
+        MealCamera(session, systemCamera = { opened = null; openCamera(true) }) { opened = null }
+    }
+    return { openCamera(prefs.getBoolean("system", false)) }
 }
 
 internal sealed interface EntryTarget {

@@ -129,7 +129,12 @@ fun AssistantScreen(model: DayModel,state: AppUiState,camera: () -> Unit,setting
     var memoryOpen by remember { mutableStateOf(false) }
     var choose by remember { mutableStateOf(false) }
     var sources by remember { mutableStateOf(false) }
-    val picker = rememberLauncherForActivityResult(PickMultipleVisualMedia(MAX_PHOTOS)) { it.forEach { uri -> session.addPhoto(uri) } }
+    var albumOwner by rememberSaveable { mutableStateOf<String?>(null) }
+    val picker = rememberLauncherForActivityResult(PickMultipleVisualMedia(MAX_PHOTOS)) {
+        if (albumOwner == session.photoOwner && session.options.enabled) it.distinct().forEach(session::addPhoto)
+        albumOwner = null
+    }
+    fun openAlbum() { albumOwner = session.photoOwner; picker.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly)) }
     val filePicker = rememberLauncherForActivityResult(OpenMultipleDocuments()) { it.distinct().forEach(session::file) }
     val scroll = rememberScrollState()
     val recent by produceState(emptyList<Chat>(),session.chat,history) {
@@ -147,7 +152,7 @@ fun AssistantScreen(model: DayModel,state: AppUiState,camera: () -> Unit,setting
         }
     }
     LaunchedEffect(session.started) {
-        if (session.busy) { focus.clearFocus(); follow = true; scroll.scrollTo(scroll.maxValue) }
+        if (session.busy) { sources = false; focus.clearFocus(); follow = true; scroll.scrollTo(scroll.maxValue) }
     }
     LaunchedEffect(session.chat.id) { if (session.chat.turns.isEmpty()) scroll.scrollTo(0) }
     fun ask(question: String) { session.draft = question; session.send() }
@@ -267,7 +272,7 @@ fun AssistantScreen(model: DayModel,state: AppUiState,camera: () -> Unit,setting
                     if (structured) {
                         if (session.metadata.isNotEmpty()) MetadataCard(session.metadata,model,state,feedback,memorySaved)
                         session.labelDraft?.let { LabelReview(it, model, state, ::done) }
-                        if (session.questions.isNotEmpty()) QuestionCard(session, state, camera) { picker.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly)) }
+                        if (session.questions.isNotEmpty()) QuestionCard(session, state, camera) { openAlbum() }
                         session.candidate?.let { CombinationCard(it, model, state, onLog) }
                     }
                     if (latest && !structured) {
@@ -291,6 +296,7 @@ fun AssistantScreen(model: DayModel,state: AppUiState,camera: () -> Unit,setting
             }
             if (!session.busy && session.stage.isNotBlank()) {
                 TextButton({ sources = !sources }) { Text(session.stage + if (sources) " ▴" else " ▾") }
+                if (sources) RequestTiming(session)
                 if (sources) session.trace.forEach { tool -> Text("${tool.label} · ${tool.millis} ms", style = MaterialTheme.typography.bodySmall) }
                 if (sources && session.summary.isNotBlank()) Text(session.summary, style = MaterialTheme.typography.bodySmall)
                 if (sources) session.used.forEach { ref ->
@@ -315,9 +321,15 @@ fun AssistantScreen(model: DayModel,state: AppUiState,camera: () -> Unit,setting
                 }
                 LinearProgressIndicator(Modifier.fillMaxWidth())
                 (session.candidate?.items ?: session.pendingRows).forEach { part -> Text("${part.name} · ${part.quantity.display()}${part.unit} · ${part.cpf!!.displaySlash()} g", style = MaterialTheme.typography.bodyMedium) }
-                if (session.summary.isNotBlank()) Text(session.summary, style = MaterialTheme.typography.bodySmall)
+                TextButton({ sources = !sources }) { Text(if (sources) "收起过程" else "查看过程") }
+                if (sources) {
+                    RequestTiming(session)
+                    if (session.summary.isNotBlank()) Text(session.summary, style = MaterialTheme.typography.bodySmall)
+                    session.trace.forEach { Text("${it.label} · ${it.millis} ms", style = MaterialTheme.typography.bodySmall) }
+                    if (session.summary.isBlank() && session.trace.isEmpty()) Text("尚未收到公开摘要或工具结果", style = MaterialTheme.typography.bodySmall)
+                }
                 if (session.streamText.isNotBlank()) Text(session.streamText.visibleReply())
-                if (session.canInterrupt) Text("插话将停止本次生成，带上补充重新请求，可能再次计费。", style = MaterialTheme.typography.bodySmall)
+                if (sources && session.canInterrupt) Text("插话将停止本次生成，带上补充重新请求，可能再次计费。", style = MaterialTheme.typography.bodySmall)
             } else if (session.streamText.isNotBlank()) {
                 Text("未完成 · 仅供查看", style = MaterialTheme.typography.labelMedium)
                 Text(session.streamText.visibleReply(), style = MaterialTheme.typography.bodyMedium)
@@ -349,7 +361,7 @@ fun AssistantScreen(model: DayModel,state: AppUiState,camera: () -> Unit,setting
                 Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically) {
                     Row(Modifier.weight(1f).horizontalScroll(rememberScrollState())) {
                     IconButton(camera,enabled = session.canAddPhoto,modifier = Modifier.semantics { contentDescription = "拍照" }) { Glyph(MealGlyph.Camera) }
-                    IconButton({ picker.launch(PickVisualMediaRequest(PickVisualMedia.ImageOnly)) },enabled = session.canAddPhoto,
+                    IconButton({ openAlbum() },enabled = session.canAddPhoto,
                         modifier = Modifier.semantics { contentDescription = "相册" }) { Glyph(MealGlyph.Image) }
                     IconButton({ filePicker.launch(arrayOf("text/*","application/markdown")) },modifier = Modifier.semantics { contentDescription = "文件" }) { Glyph(MealGlyph.File) }
                     IconButton({ choose = true },modifier = Modifier.semantics { contentDescription = "引用资料" }) { Glyph(MealGlyph.Link) }
@@ -393,4 +405,14 @@ fun AssistantScreen(model: DayModel,state: AppUiState,camera: () -> Unit,setting
     if (history) ChatHistory(session) { history = false }
     if (memoryOpen) MemoryDialog(model) { memoryOpen = false }
     if (choose) ReferenceChooser(model,state) { choose = false }
+}
+
+
+@Composable
+private fun RequestTiming(session: AssistantSession) {
+    fun millis(value: Long?) = value?.let { "%.1f 秒".format(java.util.Locale.ROOT, it / 1000.0) } ?: "—"
+    Text("服务响应 ${millis(session.responseMillis)} · 正文首字 ${millis(session.firstTextMillis)}",
+        style = MaterialTheme.typography.bodySmall)
+    Text("首段公开摘要 ${millis(session.firstSummaryMillis)} · ${session.requests} 次响应",
+        style = MaterialTheme.typography.bodySmall)
 }

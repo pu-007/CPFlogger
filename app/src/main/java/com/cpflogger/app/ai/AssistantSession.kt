@@ -56,7 +56,7 @@ internal fun List<Turn>.permittedHistory(options: AiOptions = AiOptions()): List
         val reply = if (!turn.user) turn else getOrNull(index + 1)?.takeUnless { it.user }
         user?.privateContext != true && reply?.privateContext != true && user?.text?.onlyThisTurn() != true &&
             reply?.text?.hasMemoryProposal() != true
-    }.takeLast(12)
+    }.budgetedHistory(options.limit / 2)
 }
 
 internal fun Chat.withReply(query: String, reply: String, sources: List<Citation>, restricted: Boolean): Chat {
@@ -145,10 +145,15 @@ class AssistantSession(private val app: Application,private val model: DayModel,
     var effort by mutableStateOf<String?>(null)
     var started by mutableLongStateOf(0L)
     var trace by mutableStateOf(emptyList<Progress.Tool>())
+    var firstTextMillis by mutableStateOf<Long?>(null)
+    var firstSummaryMillis by mutableStateOf<Long?>(null)
+    var responseMillis by mutableStateOf<Long?>(null)
+    var requests by mutableIntStateOf(0)
     var retryable by mutableStateOf(false)
     internal var originalMeal by mutableStateOf<Meal?>(null)
     private var revision = 0L
     private var owner = 0L
+    val photoOwner get() = "${chat.id}:$owner"
     private var frozen: AppUiState? = null
     internal var taskTime = nowTime()
         private set
@@ -240,12 +245,14 @@ class AssistantSession(private val app: Application,private val model: DayModel,
         options = config; needsMode = false; app.syncShortcuts(config.enabled)
     }
     private var pendingPhotos by mutableIntStateOf(0)
+    val processingPhotos get() = pendingPhotos
     private val photoQueue = Mutex()
-    val canAddPhoto get() = photos.size + pendingPhotos < MAX_PHOTOS
+    val photoCount get() = photos.size + pendingPhotos
+    val canAddPhoto get() = photoCount < MAX_PHOTOS
     fun addPhoto(uri: Uri) {
         if (uri.scheme == "content") addPhoto(ImageDecoder.createSource(app.contentResolver,uri))
     }
-    fun addPhoto(source: ImageDecoder.Source, capture: File? = null) {
+    fun addPhoto(source: ImageDecoder.Source, capture: File? = null, saveOriginal: Boolean = false) {
         if (!canAddPhoto) { capture?.delete(); error = "每次最多发送 $MAX_PHOTOS 张照片"; return }
         val generation = owner
         pendingPhotos++
@@ -253,6 +260,10 @@ class AssistantSession(private val app: Application,private val model: DayModel,
         val worker = scope.launch {
             try {
                 photoQueue.withLock {
+                    if (capture != null && saveOriginal) {
+                        val saved = withContext(Dispatchers.IO) { runCatching { saveCameraOriginal(app, capture) }.isSuccess }
+                        if (!saved && generation == owner) error = "原图未能存相册，照片仍可发送"
+                    }
                     if (generation != owner) return@withLock
                     val file = withContext(Dispatchers.IO) { app.compressedPhoto(source) }
                     if (generation == owner) photos = photos + file else app.photoDraft(file).delete()
@@ -343,6 +354,7 @@ class AssistantSession(private val app: Application,private val model: DayModel,
         frozen = state; sentPhotos = newPhotos; sentRefs = selected
         question = query; draft = ""; streamText = ""; summary = ""; stage = "准备资料"
         started = System.nanoTime()
+        firstTextMillis = null; firstSummaryMillis = null; responseMillis = null; requests = 0
         val prior = current.turns.permittedHistory(config)
         retryable = false; trace = emptyList(); used = emptyList()
         busy = true; error = ""; proposalActive = false
@@ -365,14 +377,20 @@ class AssistantSession(private val app: Application,private val model: DayModel,
                             if (revision == turn && busy && chat.id == current.id) when (event) {
                                 is Progress.Stage -> stage = event.label
                                 is Progress.Tool -> { trace = trace + event; stage = "已完成 ${trace.size} 项查询" }
-                                is Progress.Headers -> stage = "已连接 · ${event.millis} ms"
-                                is Progress.Summary -> { stage = "思考中"; summary += event.delta }
-                                is Progress.Text -> { stage = "生成中"; streamText += event.delta }
+                                is Progress.Headers -> { requests++; if (responseMillis == null) responseMillis = event.millis; stage = "已连接，等待内容" }
+                                is Progress.Summary -> {
+                                    if (firstSummaryMillis == null && event.delta.isNotBlank()) firstSummaryMillis = (System.nanoTime() - started) / 1_000_000
+                                    stage = "正在分析"; summary = (summary + event.delta).take(32000)
+                                }
+                                is Progress.Text -> {
+                                    if (firstTextMillis == null && event.incremental && event.delta.isNotBlank()) firstTextMillis = (System.nanoTime() - started) / 1_000_000
+                                    stage = "生成中"; streamText += event.delta
+                                }
                                 is Progress.MealRows -> { candidate = null; pendingRows = rows; stage = "核对食物 · ${rows.size} 项" }
                                 is Progress.Usage, is Progress.Effort -> Unit
                             }
                         }
-                    }) { name, argument ->
+                    }, toolNames = context.toolNames, completedCard = cards::completedCard) { name, argument ->
                         ensureActive()
                         val result = context.lookup(name, argument)
                         if (name in setOf("guide", "match_food", "menu", "time_context", "coverage", "diary", "range", "budget", "patterns")) {
@@ -410,7 +428,9 @@ class AssistantSession(private val app: Application,private val model: DayModel,
                 }
                 candidate = cards.meal
                 streamText = ""
-                question = ""; effort = null; stage = "已完成 · ${(System.nanoTime() - started) / 1_000_000_000} 秒 · ${sources.size} 份资料"
+                question = ""; effort = null
+                val elapsed = "%.1f".format(java.util.Locale.ROOT, (System.nanoTime() - started) / 1_000_000_000.0)
+                stage = "${if (awaitingAnswers) "等待你补充" else "已完成"} · $elapsed 秒 · ${sources.size} 份资料"
             } catch (_: TimeoutCancellationException) { if (revision == turn) error = "请求超时，内容已保留。请重试。" }
             catch (e: CancellationException) { throw e }
             catch (failure: Exception) { if (revision == turn) error = failure.requestHint(newPhotos.isNotEmpty()) }

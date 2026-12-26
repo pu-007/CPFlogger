@@ -34,6 +34,7 @@ fun CpfDrawerContent(
     onChangeGroupMode: (HistoryGroupMode) -> Unit,
     onSelectToday: () -> Unit,
     onSelectStats: () -> Unit,
+    onSelectLibrary: () -> Unit,
     onSelectReference: () -> Unit,
     onSelectSettings: () -> Unit,
     onSelectHistoryDate: (LocalDate) -> Unit,
@@ -112,6 +113,12 @@ fun CpfDrawerContent(
                     label = { Text("AI 助手", fontWeight = FontWeight.SemiBold) },
                     icon = { com.cpflogger.app.ui.components.Glyph(com.cpflogger.app.ui.components.MealGlyph.Magic) },
                     selected = currentRoute == MainRoute.CHAT, onClick = onCopyPrompt,
+                    modifier = Modifier.height(48.dp),
+                )
+                NavigationDrawerItem(
+                    label = { Text("饮食库", fontWeight = FontWeight.SemiBold) },
+                    icon = { com.cpflogger.app.ui.components.Glyph(com.cpflogger.app.ui.components.MealGlyph.Bowl) },
+                    selected = false, onClick = onSelectLibrary,
                     modifier = Modifier.height(48.dp),
                 )
                 NavigationDrawerItem(

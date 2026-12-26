@@ -148,6 +148,11 @@ private fun CpfAppRoot(
     val ai = session.options.enabled
     val context = androidx.compose.ui.platform.LocalContext.current
     val camera = rememberCapture(session)
+    var albumOwner by rememberSaveable { mutableStateOf<String?>(null) }
+    val album = rememberLauncherForActivityResult(ActivityResultContracts.PickMultipleVisualMedia(MAX_PHOTOS)) { uris ->
+        if (session.options.enabled && albumOwner == session.photoOwner) uris.distinct().forEach(session::addPhoto)
+        albumOwner = null
+    }
     val holder = rememberSaveableStateHolder()
     var aiSettings by remember { mutableStateOf(false) }
     val haptic = LocalHapticFeedback.current
@@ -269,6 +274,7 @@ private fun CpfAppRoot(
                 scope.launch { drawerState.close() }
                 model.openDate(state.today, switchToDayRoute = true)
             },
+            onSelectLibrary = { scope.launch { drawerState.close() }; openLibrary() },
             onSelectStats = {
                 returnToSetup = false
                 scope.launch { drawerState.close() }
@@ -450,6 +456,11 @@ private fun CpfAppRoot(
                 if (state.route == MainRoute.DAY && day != null) {
                     DualAddBottomBar(
                         ai = ai, onLibrary = { openLibrary() },
+                        onAlbum = {
+                            newChat()
+                            albumOwner = session.photoOwner
+                            album.launch(androidx.activity.result.PickVisualMediaRequest(ActivityResultContracts.PickVisualMedia.ImageOnly))
+                        },
                         enabled = !state.busy,
                         onSmartPaste = {
                             if (ai) { newChat(); camera(); return@DualAddBottomBar }

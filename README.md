@@ -12,6 +12,24 @@
 
 ## 0.6 开发版 · 尚未发布
 
+本轮 AI 记餐优化：首页可直接拍照、选相册或文字记录；连拍快门排队，统一完成，原图默认存相册，系统相机作为备选。模型支持搜索与手填，测速和图片识别合并为一张卡，图片模型收入高级设置。正文流式显示，公开摘要与工具过程默认折叠；有效询问和候选由本地直接展示，减少重复请求。具体模型能力以检测结果为准。
+
+本轮使用共享 Android_API37、合成餐照和本机模拟服务验证。下图为开发版实拍，测速数值来自模拟服务，不代表真实模型性能；真实接口在本机 TLS 阶段中断，尚未完成本轮真实生成测速。小米四摄与厂商系统相机仍需对应真机验证。
+
+<table><tr>
+<td align="center"><img src="docs/assets/ui/ai-setup-debug.png" width="230" alt="开发版统一检测卡，模拟服务首字和速度" /><br />连接与图片检测</td>
+<td align="center"><img src="docs/assets/ui/ai-model-search-debug.png" width="230" alt="开发版模型搜索和手填" /><br />搜索模型</td>
+<td align="center"><img src="docs/assets/ui/ai-home-large-debug.png" width="230" alt="开发版深色大字号首页，拍照相册文字三个入口" /><br />首页三入口</td>
+</tr></table>
+
+<table><tr>
+<td align="center"><img src="docs/assets/ui/ai-camera-burst-debug.png" width="230" alt="开发版连拍五张后统一完成，模拟器合成场景" /><br />连续拍摄</td>
+<td align="center"><img src="docs/assets/ui/ai-question-debug.png" width="230" alt="合成图片触发一组原生追问" /><br />必要时主动追问</td>
+<td align="center"><img src="docs/assets/ui/ai-stream-process-debug.png" width="230" alt="流式尚未完成时的正文和可展开公开摘要" /><br />真实状态与流式正文</td>
+</tr></table>
+
+本轮 119 项 JVM 测试、lint（无错误）、Release 编译与 APK 校验通过；检测支持中止，Responses 收到完整完成事件后及时结束。完整结果和未验证项见[核验记录](docs/05-内容与配图核验.md#本轮结果)。
+
 周日 10:48，你说「早午饭吃了茄皇牛肉面、手撕素肉、三个鸡蛋」。说到一半想起只吃了两个蛋，可以直接补一句。助手匹配你的常吃食物，按更正后的数量列出三项。点一次记入，日记里只有一张早午餐卡。离线也能手动选这三种食物组餐。
 
 - **常吃的只核对一次。** 食物档案存包装规格和营养版本；整餐保存常用搭配；日记保留当次份量。换配方只影响今后，抄错数据可以预览后修正历史。

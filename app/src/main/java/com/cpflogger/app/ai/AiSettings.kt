@@ -58,6 +58,8 @@ fun AiSettings(model: DayModel, firstRun: Boolean = false, dismiss: () -> Unit) 
     var others by remember { mutableStateOf(opts.others) }
     var result by remember(service) { mutableStateOf("") }
     var available by remember { mutableStateOf(listOf<String>()) }
+    var advanced by remember { mutableStateOf(false) }
+    var choosingModel by remember { mutableStateOf(false) }
     var memory by remember { mutableStateOf(false) }
     var clean by remember { mutableStateOf(false) }
     var waiting by remember { mutableStateOf(false) }
@@ -81,7 +83,11 @@ fun AiSettings(model: DayModel, firstRun: Boolean = false, dismiss: () -> Unit) 
                     if (current == generation && snapshot == service) available = names
                     "找到 ${names.size} 个模型"
                 } else {
-                    val checks = if (kind == "完整") listOf("文字", "流式", "图片", "工具", "强度", "插话").filter { it != "工具" || snapshot.tools } else listOf(kind)
+                    val checks = when (kind) {
+                        "连接与图片" -> listOf("文字", "图片")
+                        "完整" -> listOf("文字", "流式", "图片", "工具", "强度", "插话").filter { it != "工具" || snapshot.tools }
+                        else -> listOf(kind)
+                    }
                     for (check in checks) {
                         if (current != generation || service != snapshot) return@launch
                         result = "正在检测 · $check"
@@ -93,7 +99,8 @@ fun AiSettings(model: DayModel, firstRun: Boolean = false, dismiss: () -> Unit) 
                     expanded = kind == "完整"
                     if (expanded) "检测结束" else probes.last().result
                 }
-            } catch (failure: Exception) { failure.requestHint(kind == "图片") }
+            } catch (failure: CancellationException) { throw failure }
+            catch (failure: Exception) { failure.requestHint(kind == "图片") }
             if (snapshot == service && generation == current) { result = outcome; waiting = false }
         }
     }
@@ -114,56 +121,73 @@ fun AiSettings(model: DayModel, firstRun: Boolean = false, dismiss: () -> Unit) 
                         TextButton({ service = others.firstOrNull() ?: Service(); others = others.drop(1); available = emptyList() }) { Text("移除当前配置") }
                     }
                     OutlinedTextField(service.base,{ service = service.copy(base = it.trim(),token = ""); available = emptyList() },label = { Text("API 地址（含 /v1）") },singleLine = true,modifier = Modifier.fillMaxWidth(),isError = !service.validEndpoint())
-                    OutlinedTextField(service.token,{ diagnostics.clear(service); service = service.copy(token = it.trim()) },label = { Text("API Key") },visualTransformation = PasswordVisualTransformation(),singleLine = true,modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(service.model,{ service = service.copy(model = it.trim()) },label = { Text("对话模型") },singleLine = true,modifier = Modifier.fillMaxWidth())
-                    OutlinedTextField(service.vision,{ service = service.copy(vision = it.trim()) },label = { Text("图片模型 · 留空跟随对话模型") },singleLine = true,modifier = Modifier.fillMaxWidth())
-                    if (!firstRun) {
-                        Text("接口 · 自动优先 Responses")
-                        com.cpflogger.app.ui.sheets.Options(protocolOptions, service.protocol, { it }) { service = service.copy(protocol = it) }
-                        Toggle("流式显示", service.stream) { service = service.copy(stream = it) }
-                        Text("思考强度 · 检测确认后生效")
-                        com.cpflogger.app.ui.sheets.Options(effortOptions.keys.toList(), service.effort, { it }) { service = service.copy(effort = it) }
-                        if (service.effort != "自动" && probes.none { it.label == "强度" && it.confirmed == effortOptions[service.effort] }) {
-                            TextButton({ test("强度") }, enabled = valid && !waiting) { Text("检测${service.effort} · 未确认时沿用模型默认值") }
-                        }
+                    OutlinedTextField(service.token,{ diagnostics.clear(service); service = service.copy(token = it.trim()); available = emptyList() },label = { Text("API Key") },visualTransformation = PasswordVisualTransformation(),singleLine = true,modifier = Modifier.fillMaxWidth())
+                    OutlinedTextField(service.model,{ service = service.copy(model = it.trim()) },label = { Text("模型") },
+                        placeholder = { Text("输入模型名称") },singleLine = true,modifier = Modifier.fillMaxWidth(),
+                        trailingIcon = { TextButton({ choosingModel = true }) { Text("选择") } })
+                    Row(Modifier.fillMaxWidth(), verticalAlignment = Alignment.CenterVertically) {
+                        Text(if (available.isEmpty()) "可手填，也可从服务获取列表" else "已获取 ${available.size} 个模型",
+                            Modifier.weight(1f), style = MaterialTheme.typography.bodySmall)
+                        TextButton({ choosingModel = true; test("列表") }, enabled = !waiting && service.validEndpoint()) { Text("刷新列表") }
                     }
-                    if (!firstRun || result.contains("关闭工具调用") || !service.tools) Toggle("允许模型调用查询工具",service.tools) { service = service.copy(tools = it) }
-                    FlowRow { (if (firstRun) listOf("列表","文字","图片") else listOf("列表","文字","图片","工具","完整")).forEach { kind ->
-                        TextButton({ if (kind == "完整") confirmTest = true else test(kind) },enabled = !waiting && (kind != "工具" || service.tools) && if (kind == "列表") service.validEndpoint() else valid) { Text(when(kind) { "列表" -> "获取模型"; "文字" -> if (probes.isEmpty()) "测速" else "重新测速"; "完整" -> "完整检测"; else -> "测$kind" }) }
-                    } }
-                    if (probes.isNotEmpty()) {
-                        val report = probes.last()
-                        val timing = probes.lastOrNull { it.label == "流式" } ?: report
-                        val response = probes.lastOrNull { it.label == "文字" }?.response
-                        Surface(onClick = { expanded = !expanded }, shape = RoundedCornerShape(18.dp), color = MaterialTheme.colorScheme.primaryContainer) {
-                            Column(Modifier.fillMaxWidth().padding(14.dp), verticalArrangement = Arrangement.spacedBy(6.dp)) {
-                                Text("${java.net.URI(service.base).host} · ${timing.protocol} · ${report.at}", style = MaterialTheme.typography.labelMedium)
-                                Text(service.model)
-                                FlowRow(horizontalArrangement = Arrangement.spacedBy(12.dp)) {
-                                    Text("响应 ${response?.let { "$it ms" } ?: "—"}")
-                                    Text("首字 ${timing.firstMillis?.let { "$it ms" } ?: "—"}")
-                                    Text(timing.speed?.let { "约 $it t/s" } ?: "速度 —")
+                    val timing = probes.lastOrNull { it.label == "文字" } ?: probes.lastOrNull { it.label == "流式" }
+                    val picture = probes.lastOrNull { it.label == "图片" }
+                    Surface(shape = RoundedCornerShape(20.dp), color = MaterialTheme.colorScheme.surface,
+                        border = BorderStroke(1.dp, MaterialTheme.colorScheme.outlineVariant)) {
+                        Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
+                            Text("连接与图片", style = MaterialTheme.typography.titleMedium)
+                            if (probes.isEmpty() && !waiting) Text("尚未检测", style = MaterialTheme.typography.bodySmall)
+                            if (waiting) { LinearProgressIndicator(Modifier.fillMaxWidth()); Text(result, style = MaterialTheme.typography.bodySmall) }
+                            Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
+                                Column(Modifier.weight(1f)) {
+                                    Text("正文首字", style = MaterialTheme.typography.labelMedium)
+                                    Text(timing?.firstMillis?.let { "%.1f 秒".format(java.util.Locale.ROOT, it / 1000.0) } ?: "—", style = MaterialTheme.typography.titleLarge)
                                 }
-                                if (expanded) {
-                                    listOf("文字", "流式", "图片", "工具", "强度", "插话").forEach { kind ->
-                                        val checks = probes.filter { it.label == kind }
-                                        if (checks.isEmpty()) Text("$kind · " + if (kind == "工具" && !service.tools) "已关闭" else "未测", style = MaterialTheme.typography.bodySmall)
-                                        checks.forEach { check ->
-                                            val label = when (kind) {
-                                                "图片" -> "图片 · ${service.vision.ifBlank { service.model }}"
-                                                "强度" -> "强度 · ${effortOptions.entries.find { it.value == check.requested }?.key.orEmpty()}"
-                                                else -> kind
-                                            }
-                                            Text("$label · ${check.protocol} · ${check.result} · ${check.total} ms" + (check.firstMillis?.let { " · 首字 $it ms" } ?: ""), style = MaterialTheme.typography.bodySmall)
-                                        }
-                                    }
-                                    Text("原生插话未验证。补充时会停止生成，带上更正重新请求。", style = MaterialTheme.typography.bodySmall)
+                                Column(Modifier.weight(1f)) {
+                                    Text("生成速度", style = MaterialTheme.typography.labelMedium)
+                                    Text(timing?.speed?.let { "约 $it t/s" } ?: "—", style = MaterialTheme.typography.titleLarge)
                                 }
+                            }
+                            if (timing != null) Text("文字 · ${timing.result}", style = MaterialTheme.typography.bodySmall)
+                            Text(if (picture?.result?.startsWith("图片识别成功") == true) "图片识别通过" else "图片 · ${picture?.result ?: "未测"}", style = MaterialTheme.typography.bodySmall)
+                            Button({
+                                if (waiting) {
+                                    generation++; running?.cancel(); waiting = false
+                                    result = "检测已停止，已完成的结果保留"
+                                } else test("连接与图片")
+                            }, enabled = waiting || valid, modifier = Modifier.fillMaxWidth()) {
+                                Text(if (waiting) "停止检测" else if (probes.isEmpty()) "检测连接与图片" else "重新检测")
+                            }
+                            Text("只发送合成文字和数字图片，服务可能计费。", style = MaterialTheme.typography.bodySmall)
+                            TextButton({ expanded = !expanded }) { Text(if (expanded) "收起详情" else "查看详情") }
+                            if (expanded) {
+                                Text("首字只统计正文；缺少可靠 token 用量或生成时段时，速度显示 —。", style = MaterialTheme.typography.bodySmall)
+                                probes.forEach { check ->
+                                    Text("${check.label} · ${check.protocol} · ${check.result} · ${check.total} ms", style = MaterialTheme.typography.bodySmall)
+                                }
+                                timing?.let { Text("响应头 ${it.response?.let { ms -> "$ms ms" } ?: "—"} · ${it.at}", style = MaterialTheme.typography.bodySmall) }
                             }
                         }
                     }
-                    if (available.isNotEmpty()) Column(Modifier.heightIn(max = 144.dp).verticalScroll(rememberScrollState())) {
-                        available.forEach { name -> TextButton({ service = service.copy(model = name) }) { Text(name) } }
+                    TextButton({ advanced = !advanced }) { Text(if (advanced) "收起高级设置" else "高级设置") }
+                    if (advanced) {
+                        OutlinedTextField(service.vision,{ service = service.copy(vision = it.trim()) },
+                            label = { Text("独立图片模型 · 留空跟随主模型") },singleLine = true,modifier = Modifier.fillMaxWidth())
+                        Text("接口 · 自动优先 Responses")
+                        com.cpflogger.app.ui.sheets.Options(protocolOptions, service.protocol, { it }) { service = service.copy(protocol = it) }
+                        Toggle("流式显示", service.stream) { service = service.copy(stream = it) }
+                        Toggle("允许模型调用查询工具",service.tools) { service = service.copy(tools = it) }
+                        Text("思考强度 · 检测确认后生效")
+                        com.cpflogger.app.ui.sheets.Options(effortOptions.keys.toList(), service.effort, { it }) { service = service.copy(effort = it) }
+                        if (service.effort != "自动" && probes.none { it.label == "强度" && it.confirmed == effortOptions[service.effort] }) {
+                            TextButton({ test("强度") }, enabled = valid && !waiting) { Text("检测${service.effort}") }
+                        }
+                        FlowRow {
+                            TextButton({ test("文字") }, enabled = valid && !waiting) { Text("只测文字") }
+                            TextButton({ test("图片") }, enabled = valid && !waiting) { Text("只测图片") }
+                            TextButton({ test("工具") }, enabled = valid && !waiting && service.tools) { Text("测工具") }
+                            TextButton({ confirmTest = true }, enabled = valid && !waiting) { Text("完整检测") }
+                        }
                     }
                 }
                 if (!firstRun && opts.enabled) {
@@ -179,13 +203,23 @@ fun AiSettings(model: DayModel, firstRun: Boolean = false, dismiss: () -> Unit) 
                 }
                 if (!firstRun && (opts.enabled || session.options.service.model.isNotBlank())) {
                     TextButton({ memory = true }) { Text("管理 AI 记忆与习惯 ›") }
+                    val cameraPrefs = remember { context.getSharedPreferences("camera", android.content.Context.MODE_PRIVATE) }
+                    var systemCamera by remember { mutableStateOf(cameraPrefs.getBoolean("system", false)) }
+                    var originalPhoto by remember { mutableStateOf(cameraPrefs.getBoolean("gallery", true)) }
+                    Text("拍照方式", style = MaterialTheme.typography.titleMedium)
+                    Choices(listOf("连拍", "系统相机"), if (systemCamera) "系统相机" else "连拍") {
+                        systemCamera = it == "系统相机"; cameraPrefs.edit().putBoolean("system", systemCamera).apply()
+                    }
+                    Toggle("原图存相册", originalPhoto) {
+                        originalPhoto = it; cameraPrefs.edit().putBoolean("gallery", it).apply()
+                    }
                     Toggle("保存压缩餐照",opts.photos) { opts = opts.copy(photos = it) }
                     Toggle("备份包含餐照",opts.backupPhotos) { opts = opts.copy(backupPhotos = it) }
                     Toggle("备份包含对话",opts.backupChats) { opts = opts.copy(backupChats = it) }
                     TextButton({ clean = true }) { Text("清理本机餐照") }
                 }
             }
-            if (result.isNotBlank()) Text(result,style = MaterialTheme.typography.bodySmall)
+            if (result.isNotBlank() && !waiting && probes.none { it.result == result } && result != "检测结束") Text(result,style = MaterialTheme.typography.bodySmall)
             Button({
                 runCatching { session.save(opts.copy(service = service,others = others.distinct() - service)) }
                     .onSuccess { dismiss() }.onFailure { result = "无法加密保存，请重试" }
@@ -193,6 +227,10 @@ fun AiSettings(model: DayModel, firstRun: Boolean = false, dismiss: () -> Unit) 
             if (firstRun) TextButton(dismiss,Modifier.fillMaxWidth()) { Text("返回选择模式") }
         }
     }
+    if (choosingModel) ModelPicker(available, service.model, waiting,
+        refresh = { if (!waiting && service.validEndpoint()) test("列表") },
+        select = { service = service.copy(model = it); choosingModel = false },
+        dismiss = { choosingModel = false })
     if (clean) AlertDialog(onDismissRequest = { clean = false },title = { Text("清理全部餐照？") },text = { Text("保留文字记录和营养数据。已导出的照片仍保留在备份中。") },
         confirmButton = { Button({
             clean = false
@@ -206,6 +244,30 @@ fun AiSettings(model: DayModel, firstRun: Boolean = false, dismiss: () -> Unit) 
             }
         }) { Text("清理") } })
     if (memory) MemoryDialog(model, onLearningChange = { opts = opts.copy(patterns = it) }) { memory = false }
+}
+
+@Composable
+private fun ModelPicker(models: List<String>, selected: String, waiting: Boolean,
+                        refresh: () -> Unit, select: (String) -> Unit, dismiss: () -> Unit) {
+    var query by remember { mutableStateOf("") }
+    val matches = remember(models, query) { models.filter { it.contains(query.trim(), ignoreCase = true) } }
+    AlertDialog(onDismissRequest = dismiss, title = { Text("选择模型") }, text = {
+        Column(verticalArrangement = Arrangement.spacedBy(8.dp)) {
+            OutlinedTextField(query, { query = it }, label = { Text("搜索或输入模型") }, singleLine = true, modifier = Modifier.fillMaxWidth())
+            if (waiting) LinearProgressIndicator(Modifier.fillMaxWidth())
+            androidx.compose.foundation.lazy.LazyColumn(Modifier.heightIn(max = 300.dp)) {
+                items(matches.size, key = { matches[it] }) { index ->
+                    val name = matches[index]
+                    TextButton({ select(name) }, modifier = Modifier.fillMaxWidth()) {
+                        Text((if (name == selected) "✓ " else "") + name, modifier = Modifier.fillMaxWidth())
+                    }
+                }
+            }
+            if (matches.isEmpty()) Text(if (models.isEmpty()) "可刷新列表，也可直接输入名称。" else "没有匹配的模型，可使用输入的名称。")
+            if (query.isNotBlank() && query.trim() !in models) TextButton({ select(query.trim()) }) { Text("使用「${query.trim()}」") }
+        }
+    }, confirmButton = { TextButton(refresh, enabled = !waiting) { Text("刷新列表") } },
+        dismissButton = { TextButton(dismiss) { Text("关闭") } })
 }
 
 internal fun AiOptions.memoryScope() = if (!enabled || access == "仅手动引用") "仅在本机管理，不自动发送" else "$access · 提问时可自动发送给助手"

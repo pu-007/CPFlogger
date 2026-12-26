@@ -217,6 +217,15 @@ internal class MealTools(
         return FoodItem(name, base, quantity, unit, row.amount("eaten", "1"), delta, reason, actual, known?.ref.takeIf { actual == null })
     }
 
+    fun completedCard(): String? = when {
+        invalid -> null
+        questions.isNotEmpty() -> "请补充这几项，方便估算得更准。"
+        meal != null -> "已准备这餐的明细，请核对后记入。"
+        label != null -> "请核对标签中的份量与营养值。"
+        changes.isNotEmpty() -> "已准备资料补充，请核对后保存。"
+        else -> null
+    }
+
     fun invoke(name: String, args: String): String {
         if (questions.isNotEmpty() && name != "ask_choice") return "请等待用户回答，不能代答或跳过问题。"
         meal = null; questions = emptyList(); label = null; changes = emptyList()
