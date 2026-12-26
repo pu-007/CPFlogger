@@ -124,11 +124,11 @@
 ```bash
 just                         # 列出可用命令
 just test                    # JVM 回归测试
-just doctor                  # 检查 JDK 21、Android SDK、KVM 和 CPF_QA37
+just doctor                  # 检查 JDK 21、Android SDK、KVM 和通用 Android_API37
 just emu-run                 # 启动模拟器并安装、打开 x86_64 调试版
 just screenshot              # 截取项目模拟器画面并打印路径
 just logs                    # 跟踪项目模拟器上的应用日志
-just emulator-stop           # 关闭 CPF_QA37
+just emulator-stop           # 确认其他项目未使用后关闭通用模拟器
 just install-debug           # 安装到所选 ARM64 真机
 just check                   # 检查差异、测试、构建、核验版本与签名
 just release-github 0.5.0     # 示例，提交版本、打标签、推送、发布并核对附件

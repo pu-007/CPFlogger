@@ -28,9 +28,10 @@
 ### 本机 Android 开发与验收
 
 - 从仓库根目录运行 `just`。本机 Zsh 使用 JDK 21（`/usr/lib/jvm/java-21-openjdk`），`ANDROID_HOME` 和 `ANDROID_SDK_ROOT` 均为 `/opt/android-sdk`。新终端执行 `just doctor` 检查 JDK、SDK、ADB、KVM 与 AVD。旧会话先 `exec zsh`；非交互任务可用 `zsh -ic 'just doctor'`。使用仓库 Gradle Wrapper，不提交 `local.properties` 或本机绝对路径配置，不用 sudo 构建。
-- 编译平台 37.0，目标 API 36。复用 `CPF_QA37`（Pixel 6，API 37 Google APIs x86_64），应用 `com.cpflogger.app`。`just emulator` 默认无窗口冷启动或复用运行实例，首次启动需要窗口时用 `EMU_WINDOW=1 just emulator`。不会加载或保存快速启动快照，应用数据仍保留。
+- 编译平台 37.0，目标 API 36。默认复用全机共享的 `Android_API37`（Pixel 6，API 37 Google APIs x86_64），应用 `com.cpflogger.app`。`just emulator` 默认无窗口冷启动或复用运行实例，首次启动需要窗口时用 `EMU_WINDOW=1 just emulator`。不读写快速启动快照，应用数据仍保留。若需选择兼容的已有实例，给每条命令设置同一个 `ANDROID_AVD`；不要按项目新建副本或关闭他人正在用的实例。
+- 新机器先执行 `emulator -list-avds`。仅当通用 AVD 不存在且镜像已安装时，执行 `avdmanager create avd -n Android_API37 -k 'system-images;android-37.0;google_apis;x86_64' -d pixel_6`，选择默认硬件配置，不使用强制覆盖。随后 `just doctor`、`just emu-run`，核对启动结果。
 - `just emu-build` 仅构建 x86_64 Debug；`just emu-install` 启动并覆盖安装；`just emu-run` 还会打开应用。Debug 使用 `-PcpfDebugAbi=x86_64`，不影响 `just build` 的 ARM64 Release。发布前用 `just check`，不要把模拟器 APK 当发布包。
-- `just screenshot` 输出 PNG 路径，`just logs` 跟踪当前应用主进程，重启应用后重新执行。启动日志与截图在 `${XDG_CACHE_HOME:-~/.cache}/android-qa/CPF_QA37/`。仅用合成记录验收，不提交私密截图、日志或密钥。改动后按范围运行 `just test`、`just lint`，交代实际验证的设备、界面和未验证项。
+- `just screenshot` 输出 PNG 路径，`just logs` 跟踪当前应用主进程，重启应用后重新执行。启动日志与截图默认在 `~/.cache/android-qa/Android_API37/`，可由 `XDG_CACHE_HOME` 和 `ANDROID_AVD` 改变。仅用合成记录验收，不提交私密截图、日志或密钥。改动后按范围运行 `just test`、`just lint`，交代实际验证的设备、界面和未验证项。
 - 模拟器命令逐次匹配 AVD 名并忽略 `ANDROID_SERIAL`，不固定端口。手动调试先用 `adb devices -l`、`adb -s <序列号> emu avd name` 核对，真机安装用 `ANDROID_SERIAL=<序列号> just install-debug`。结束自己启动的实例用 `just emulator-stop`。不要新建验收副本、清空数据、卸载应用或删除 `~/.android/debug.keystore` 和 ADB 授权。签名冲突先查证书。
 
 ## 1. AI-Native & AI-Friendly · 人也好用
