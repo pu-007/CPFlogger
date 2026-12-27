@@ -188,3 +188,8 @@ OpenAI 兼容接口不保证每个服务对 Responses、Chat、图像、JSON、�
 | 会话与个人资料 | [AiStorage.kt](../app/src/main/java/com/cpflogger/app/ai/AiStorage.kt) | 聊天、记忆、临时状态、忽略列表和使用时间 |
 | UI 展示边界 | [AssistantScreen.kt](../app/src/main/java/com/cpflogger/app/ai/AssistantScreen.kt) | 过程折叠、实时状态、公开摘要与候选卡 |
 
+
+
+## 0.7.0 落地范围（2026-12-27）
+
+本次落实会话与规律学习解耦、同会话任务续接、多轮超时预算、表格复制、真实字速、记餐预览入口和相机简化。文中其余建议仍为路线，不表示全部实现；跨进程任务恢复、备份完整清单及跨模型评测仍待后续工作。实际验证见核验矩阵与 CHANGELOG。
