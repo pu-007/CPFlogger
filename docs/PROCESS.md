@@ -4,7 +4,7 @@
 - [x] 修复 Markdown 表格、复制、测速与公开摘要状态，逐项展示工具。
 - [x] 移除物理镜头识别选择，统一相机主题。
 - [x] JVM 121 项测试、lint 与 Release 构建通过；Android_API37 合成服务验收表格、复制、追问、预览、确认记入及切后台返回，相机快门采集成功。真实探测 TLS 阶段 SSLEOFError，真实生成与 ARM64 真机仍未验。
-- [ ] 记录实际提交、同步文档，发布并复核 0.7.0 APK。
+- [x] 功能 45f5877、文档 3e35efa、版本 aba118e；just release-github 0.7.0 与 just verify-release 0.7.0 成功。[v0.7.0](https://github.com/pu-007/CPFlogger/releases/tag/v0.7.0) 已公开，ARM64 APK 37,653,034 字节，SHA-256 c0e3de8028a474bedb1500004d146148419a22d944058d360ba8909f2ce5404a。
 
 # CPF 0.6 · 剩余工作
 
