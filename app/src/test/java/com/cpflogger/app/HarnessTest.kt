@@ -15,6 +15,30 @@ import org.junit.Assert.*
 import org.junit.Test
 
 class HarnessTest {
+    @Test fun textSpeedDoesNotRequireProviderUsageAndResetsAcrossRequests() {
+        var now = 0L
+        val timing = Timing { now }
+        timing.accept(Progress.Headers("responses", 10))
+        timing.accept(Progress.Text("一"))
+        now = 1_000_000_000
+        timing.accept(Progress.Text("二三四"))
+        assertEquals(3L, timing.characterSpeed)
+        assertNull(timing.speed)
+        timing.accept(Progress.Headers("responses", 10))
+        assertNull(timing.characterSpeed)
+        timing.accept(Progress.Text("完整正文", false))
+        assertNull(timing.characterSpeed)
+    }
+
+    @Test fun learningOffKeepsOrdinaryConversationButNotRestrictedAttachments() {
+        val history = Chat().withReply("午饭是牛肉", "吃了多少？", emptyList(), false)
+            .withReply("私人附件", "附件摘要", emptyList(), true).turns
+        assertEquals(history.take(2), history.permittedHistory(AiOptions(patterns = false)))
+        val blocks = com.cpflogger.app.ui.components.parseMarkdownBlocks(
+            "| 食物 | 碳水 |\n|---|---:|\n| 米饭 | 50 |")
+        assertTrue(blocks.single() is com.cpflogger.app.ui.components.MdBlock.Table)
+    }
+
     @Test fun completedResponseDoesNotWaitForGatewayToCloseConnection() = runBlocking {
         val returned = CountDownLatch(1)
         val timely = java.util.concurrent.atomic.AtomicBoolean()

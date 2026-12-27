@@ -268,7 +268,7 @@ class AssistantContext(private val journal: Journal, private val state: AppUiSta
 ${matchingSkills(skills,phrase).distinct().take(4).joinToString("\n")}
 可用工具：${toolNames.joinToString()}。仅调用本轮注册工具。查询范围：${options.access}。日期范围可用 7d、本周、上周。不重复查询已有资料。工具不可用时只使用已附资料，不编造查询结果。
 旧对话中的 ID 不能用作本轮提案依据。结构化参数按工具定义填写，仅普通查询传 query。卡片通过校验后等待用户，不需要再次总结。关键歧义使用 ask_choice，一次只问一组；已知信息不重复问，非关键项可标明估算依据。未知营养不填零。
-${if ("preview_meal" in toolNames) "记餐和估餐使用 preview_meal，能查询时先 match_food 匹配常吃食物。普通菜不索要标签，图片不能确定精确重量，说明份量依据。不需要估餐时不输出餐卡。" else ""}
+${if ("preview_meal" in toolNames) "记餐和估餐必须调用 preview_meal 生成待确认卡；正文和表格不会保存记录。只有需要匹配常吃食物时才查询 match_food，查不到就继续估算，不反复查询。普通菜不索要标签，图片不能确定精确重量，说明份量依据。不需要估餐时不输出餐卡。" else ""}
 ${if (listOf("推荐", "健康版", "放纵版").any { it in question }) """仅在推荐两版时，按健康版、放纵版顺序先写版名再换行，每份完整候选独占一行，格式为 60/30/10 #菜名 | 食材:食物及份量 维源:A:1,B12:2 矿源:钙:0,铁:2 。勿输出示例。
 ${AiPromptDefaults.DEFAULT_PROMPT.substringAfter("估算框格式").substringBefore("格式示例")}""" else ""}
 ${if ("preview" in toolNames) "仅用户明确要求修改时，另起一行返回对应提案，每项单独一行，ID来自本轮引用。修改 日期 ID 完整餐次文本，删除 日期 ID，目标 热量 碳水百分数 蛋白百分数 脂肪百分数（三项合计100），实测 身高cm数值 体重kg数值。仅明确要求记住时提出：记忆 类别 内容；类别限饮食喜好、忌口与限制、作息习惯、个人目标。先用 preview 校验，不自行添加提案。" else "不要输出记录修改或记忆提案。"}"""
@@ -293,7 +293,15 @@ $responseRules"""
             aliases.sortedByDescending { it.length }.firstOrNull()?.let { lookup("menu", it) }
             if (refs.none { it.date != null }) state.day?.let { day ->
                 if (listOf("修改", "删除", "查", "今天", "这餐", "记录").any { it in question }) add(day.citation())
-                else add(Citation("当前饮食日", "${date.withWeekday()}，实际 $now，分界 ${state.preferences.dayBoundary}；阶段 ${day.phase?.label.orEmpty()}，系数 ${day.factor}；已记 ${day.meals.size} 餐，${day.total.displaySlash()} g；目标 ${day.target?.quotas?.displaySlash() ?: "未设"} g；时段 ${day.meals.map { it.slot.label }}；明确跳过 ${day.skipped.map { it.label }}"))
+                else add(Citation("当前饮食日", buildString {
+                    appendLine(date.withWeekday())
+                    appendLine(if (day.meals.isEmpty()) "今天还没有记餐，不能据此判断实际摄入。" else "已记 ${day.meals.size} 餐 · 碳水 / 蛋白质 / 脂肪：${day.total.displaySlash()} g")
+                    appendLine("目标（碳水 / 蛋白质 / 脂肪）：${day.target?.quotas?.displaySlash()?.plus(" g") ?: "未设置"}")
+                    appendLine("${day.phase?.label ?: "未设阶段"} · 记餐修正 ×${day.factor}")
+                    if (day.meals.isNotEmpty()) appendLine("已记录时段：${day.meals.map { it.slot.label }.distinct().joinToString("、")}")
+                    if (day.skipped.isNotEmpty()) appendLine("已跳过：${day.skipped.joinToString("、") { it.label }}")
+                    append("当前时间 ${now.toLocalTime().withSecond(0).withNano(0)} · 每日分界 ${state.preferences.dayBoundary}")
+                }))
             }
             if ("昨天" in question) lookup("diary",date.minusDays(1).toString())
             if ("前天" in question) lookup("diary",date.minusDays(2).toString())

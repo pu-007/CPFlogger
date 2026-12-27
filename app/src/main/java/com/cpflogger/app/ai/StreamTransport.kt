@@ -162,7 +162,7 @@ internal class StreamTransport(private val service: Service, private val emit: (
     }
 
     suspend fun generate(instructions: String, history: List<Turn>, input: String, pictures: List<ByteArray>, tools: Map<String,String>,
-                         lookup: (String,String) -> String, completedCard: () -> String? = { null }): String = withTimeout(90000L) {
+                         lookup: (String,String) -> String, completedCard: () -> String? = { null }): String = withTimeout(600000L) {
         require(service.validEndpoint())
         pictureUrls = pictures.map { bytes ->
             val mime = if (bytes.firstOrNull() == 0x89.toByte()) "png" else "jpeg"
@@ -172,14 +172,14 @@ internal class StreamTransport(private val service: Service, private val emit: (
             followRedirects = false
             engine { config {
                 followRedirects(false); followSslRedirects(false); retryOnConnectionFailure(false)
-                readTimeout(90, TimeUnit.SECONDS); writeTimeout(90, TimeUnit.SECONDS)
+                readTimeout(180, TimeUnit.SECONDS); writeTimeout(90, TimeUnit.SECONDS)
             } }
         }
         try {
-            var remaining = 6
-            repeat(4) { step ->
+            var remaining = 18
+            repeat(8) { step ->
                 ensureActive()
-                val allowed = if (service.tools && step < 3) tools else emptyMap()
+                val allowed = if (service.tools && step < 7) tools else emptyMap()
                 fun data() = body(instructions, history, input, pictures, allowed)
                 suspend fun adapted(): StreamReply? {
                     // A definite pre-generation rejection may remove an optional parameter.

@@ -119,7 +119,7 @@ class HabitTest {
         assertEquals(chat.turns.takeLast(2), history.permittedHistory(options))
         val learningOff = options.copy(patterns = false)
         val manual = options.copy(access = "仅手动引用")
-        assertTrue(history.permittedHistory(learningOff).isEmpty())
+        assertEquals(history.permittedHistory(options), history.permittedHistory(learningOff))
         assertTrue(history.permittedHistory(manual).isEmpty())
         val next = context(learningOff).build("推荐下一餐", emptyList(), false).second
         assertTrue("喜欢红茶" in next)

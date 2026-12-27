@@ -105,7 +105,7 @@ internal class StreamReply(private val responses: Boolean, private val emit: (Pr
     private fun usage(data: JsonObject, key: String) {
         val usage = data["usage"] as? JsonObject ?: return
         val hidden = (usage["${key}_details"] as? JsonObject)?.str("reasoning_tokens")?.toIntOrNull() ?: 0
-        if (hidden == 0 && tools.isEmpty()) usage.str(key).toIntOrNull()?.let { emit(Progress.Usage(it)) }
+        if (tools.isEmpty()) usage.str(key).toIntOrNull()?.let { emit(Progress.Usage((it - hidden).coerceAtLeast(0))) }
     }
 
     private fun tool(item: JsonObject, index: Int) {

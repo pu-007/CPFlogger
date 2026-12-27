@@ -44,13 +44,12 @@ internal data class QuestionContext(val prompt: String, private val beforeAnswer
 
 internal fun Service.allowsProposal(cards: MealTools) = tools && !cards.invalid && cards.questions.isEmpty()
 
-private fun String.onlyThisTurn() = startsWith("补充回答：") ||
-    listOf("仅这次", "仅本次", "只这次", "只限本次", "仅本轮", "记住", "忘掉", "遗忘").any { it in this }
+private fun String.onlyThisTurn() = listOf("仅这次", "仅本次", "只这次", "只限本次", "仅本轮", "记住", "忘掉", "遗忘").any { it in this }
 
 private fun String.hasMemoryProposal() = lineSequence().any { it.trimStart().startsWith("记忆 ") }
 
 internal fun List<Turn>.permittedHistory(options: AiOptions = AiOptions()): List<Turn> {
-    if (options.access == "仅手动引用" || !options.patterns) return emptyList()
+    if (options.access == "仅手动引用") return emptyList()
     return filterIndexed { index, turn ->
         val user = if (turn.user) turn else getOrNull(index - 1)?.takeIf { it.user }
         val reply = if (!turn.user) turn else getOrNull(index + 1)?.takeUnless { it.user }
@@ -81,12 +80,15 @@ class AssistantSession(private val app: Application,private val model: DayModel,
     internal var memoryRevision by mutableIntStateOf(0)
     internal fun invalidateMemory() {
         memoryRevision++
+        sessionHistory = null
         app.getSystemService(android.app.NotificationManager::class.java).cancel(1002)
         if (busy) stop()
         proposalActive = false; awaitingAnswers = false; frozen = null; used = emptyList(); reuse = emptyList()
         questionContext = null; answerText = ""; trace = emptyList(); summary = ""; stage = ""
         answered = emptyList(); questions = emptyList(); candidate = null; labelDraft = null; metadata = emptyList(); starred = emptySet()
     }
+    private var sessionHistory: List<Turn>? = null
+    private var taskHistory = emptyList<Turn>()
     var chat by mutableStateOf(Chat())
     var draft by mutableStateOf("")
     var refs by mutableStateOf(listOf<Citation>())
@@ -149,6 +151,7 @@ class AssistantSession(private val app: Application,private val model: DayModel,
     var firstSummaryMillis by mutableStateOf<Long?>(null)
     var responseMillis by mutableStateOf<Long?>(null)
     var requests by mutableIntStateOf(0)
+    var characterSpeed by mutableStateOf<Long?>(null)
     var retryable by mutableStateOf(false)
     internal var originalMeal by mutableStateOf<Meal?>(null)
     private var revision = 0L
@@ -176,6 +179,7 @@ class AssistantSession(private val app: Application,private val model: DayModel,
     }
     fun start(next: Chat = Chat()) {
         owner++
+        sessionHistory = null
         labelReminder = null
         stop(); effort = null
         trace = emptyList(); retryable = false; originalMeal = null; reuse = emptyList()
@@ -355,9 +359,12 @@ class AssistantSession(private val app: Application,private val model: DayModel,
         question = query; draft = ""; streamText = ""; summary = ""; stage = "准备资料"
         started = System.nanoTime()
         firstTextMillis = null; firstSummaryMillis = null; responseMillis = null; requests = 0
-        val prior = current.turns.permittedHistory(config)
+        val prior = if (original != null) taskHistory else (sessionHistory ?: current.turns.permittedHistory(config)).budgetedHistory(config.limit / 2)
+        if (original == null) taskHistory = prior
         retryable = false; trace = emptyList(); used = emptyList()
         busy = true; error = ""; proposalActive = false
+        val timing = Timing()
+        characterSpeed = null
         val launched = scope.launch(start = CoroutineStart.LAZY) {
             try {
                 previous?.join()
@@ -367,14 +374,17 @@ class AssistantSession(private val app: Application,private val model: DayModel,
                     context.onPreview = { preview -> scope.launch(Dispatchers.Main.immediate) {
                         if (revision == turn && busy && chat.id == current.id) { candidate = preview; pendingRows = emptyList() }
                     } }
-                    val cardio = prior.any { it.user && "有氧" in it.text }
-                    val (instructions,input) = context.build(if (cardio) "有氧对话：$fullQuery" else fullQuery,selected,newPhotos.isNotEmpty())
+                    val (instructions,input) = context.build(fullQuery,selected,newPhotos.isNotEmpty())
                     val reusable = previousQueries.map { (name, argument) -> context.lookup(name, argument) }
                     val prompt = if (reusable.isEmpty()) input else "已重新核对的查询资料：\n${reusable.joinToString("\n")}\n$input"
                     val answer = ModelClient(config.service).ask(instructions,prior,prompt,newPhotos.map { app.photoDraft(it).readBytes() }, { event ->
+                        timing.accept(event)
+                        val speed = timing.characterSpeed
                         val rows = if (event is Progress.MealRows) cards.completeRows(event.arguments) else emptyList()
                         scope.launch(Dispatchers.Main.immediate) {
-                            if (revision == turn && busy && chat.id == current.id) when (event) {
+                            if (revision == turn && busy && chat.id == current.id) {
+                                characterSpeed = speed
+                                when (event) {
                                 is Progress.Stage -> stage = event.label
                                 is Progress.Tool -> { trace = trace + event; stage = "已完成 ${trace.size} 项查询" }
                                 is Progress.Headers -> { requests++; if (responseMillis == null) responseMillis = event.millis; stage = "已连接，等待内容" }
@@ -388,6 +398,7 @@ class AssistantSession(private val app: Application,private val model: DayModel,
                                 }
                                 is Progress.MealRows -> { candidate = null; pendingRows = rows; stage = "核对食物 · ${rows.size} 项" }
                                 is Progress.Usage, is Progress.Effort -> Unit
+                                }
                             }
                         }
                     }, toolNames = context.toolNames, completedCard = cards::completedCard) { name, argument ->
@@ -408,6 +419,7 @@ class AssistantSession(private val app: Application,private val model: DayModel,
                 withContext(Dispatchers.IO) { personal.save(next); runCatching { personal.markUsed(memories) } }
                 if (revision != turn || chat.id != current.id) return@launch
                 reuse = emptyList()
+                sessionHistory = (prior + Chat().withReply(fullQuery, reply, emptyList(), selected.isNotEmpty()).turns.permittedHistory(config)).budgetedHistory(config.limit / 2)
                 chat = next; used = sources; proposalActive = config.service.allowsProposal(cards); replyDate = state.selectedDate
                 if (cards.invalid) error = "候选资料不完整，请补充后再试。"
                 questions = cards.questions

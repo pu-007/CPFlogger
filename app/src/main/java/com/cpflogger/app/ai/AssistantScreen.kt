@@ -6,6 +6,7 @@ import androidx.activity.compose.rememberLauncherForActivityResult
 import androidx.activity.result.PickVisualMediaRequest
 import androidx.activity.result.contract.ActivityResultContracts.*
 import androidx.compose.foundation.*
+import androidx.compose.foundation.text.selection.SelectionContainer
 import androidx.compose.foundation.layout.*
 import androidx.compose.foundation.shape.RoundedCornerShape
 import androidx.compose.material.icons.Icons
@@ -123,6 +124,7 @@ fun AssistantScreen(model: DayModel,state: AppUiState,camera: () -> Unit,setting
     val session = model.assistant
     val day = state.day ?: return
     val context = LocalContext.current
+    val clipboard = androidx.compose.ui.platform.LocalClipboardManager.current
     val focus = LocalFocusManager.current
     val colors = MaterialTheme.colorScheme
     var history by remember { mutableStateOf(false) }
@@ -252,20 +254,21 @@ fun AssistantScreen(model: DayModel,state: AppUiState,camera: () -> Unit,setting
                 val latest = i == session.chat.turns.lastIndex && !turn.user && session.options.service.tools &&
                     (session.proposalActive || session.questions.isNotEmpty()) && session.replyDate == day.date
                 if (turn.user) Surface(Modifier.align(Alignment.End).padding(start = 30.dp),color = colors.primaryContainer,
-                    shape = RoundedCornerShape(21.dp,21.dp,7.dp,21.dp)) { Text(turn.text,Modifier.padding(horizontal = 16.dp,vertical = 12.dp)) }
+                    shape = RoundedCornerShape(21.dp,21.dp,7.dp,21.dp)) { SelectionContainer { Text(turn.text,Modifier.padding(horizontal = 16.dp,vertical = 12.dp)) } }
                 else {
                     val lines = turn.text.lines()
                     val structured = latest && (session.candidate != null || session.questions.isNotEmpty() || session.labelDraft != null || session.metadata.isNotEmpty())
                     val candidates = if (latest && !structured) lines.mapNotNull { parseMeal(it.trim().removePrefix("- ")) }.take(3) else emptyList()
                     val paired = candidates.size == 2 && "健康版" in turn.text && "放纵版" in turn.text
-                    val text = lines.filterNot { it.startsWith("```") || latest && (parseMeal(it.trim().removePrefix("- ")) != null || isProposalLine(it) || it.trim().startsWith("有氧 ") && CardioEntry.calculate(it.trim().removePrefix("有氧 ")) != null) || paired && it.trim('*',' ',':','：') in setOf("健康版","放纵版") }.joinToString("\n").trim()
+                    val text = lines.filterNot { latest && (parseMeal(it.trim().removePrefix("- ")) != null || isProposalLine(it) || it.trim().startsWith("有氧 ") && CardioEntry.calculate(it.trim().removePrefix("有氧 ")) != null) || paired && it.trim('*',' ',':','：') in setOf("健康版","放纵版") }.joinToString("\n").trim()
                     if (text.isNotEmpty()) Surface(Modifier.padding(end = 12.dp),color = colors.surface,shape = RoundedCornerShape(7.dp,21.dp,21.dp,21.dp)) {
                         Column(Modifier.padding(horizontal = 16.dp,vertical = 12.dp),verticalArrangement = Arrangement.spacedBy(6.dp)) {
                             Row(verticalAlignment = Alignment.CenterVertically,horizontalArrangement = Arrangement.spacedBy(6.dp)) {
                                 Glyph(MealGlyph.Magic,colors.primary)
-                                Text("饮食助手",style = MaterialTheme.typography.labelLarge,color = colors.primary)
+                                Text("饮食助手",style = MaterialTheme.typography.labelLarge,color = colors.primary, modifier = Modifier.weight(1f))
+                                TextButton({ clipboard.setText(androidx.compose.ui.text.AnnotatedString(turn.text)); feedback("已复制") }) { Text("复制") }
                             }
-                            RichMarkdownText(text)
+                            ConversationMarkdown(text)
                         }
                     }
                     if (latest && session.answerText.isNotEmpty()) TextButton({ session.reselect() }, enabled = !state.busy && session.canReselect) { Text("已选择：${session.answerText} · 重选") }
@@ -276,6 +279,13 @@ fun AssistantScreen(model: DayModel,state: AppUiState,camera: () -> Unit,setting
                         session.candidate?.let { CombinationCard(it, model, state, onLog) }
                     }
                     if (latest && !structured) {
+                        if (candidates.isEmpty() && listOf("碳水", "蛋白", "脂肪", "千卡", "kcal", "估算").any { it in turn.text }) {
+                            Text("这条回复没有记入日记", style = MaterialTheme.typography.bodySmall, color = colors.onSurfaceVariant)
+                            TextButton({
+                                session.draft = "请把刚才这餐整理成可确认记入的预览，缺少的必要信息请先问我。"
+                                session.send()
+                            }, enabled = !session.busy && !state.busy) { Text("生成记餐预览") }
+                        }
                         var index by remember(session.chat.id,i) { mutableIntStateOf(0) }
                         if (candidates.size > 1) FlowRow(horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                             candidates.indices.forEach { choice ->
@@ -297,7 +307,7 @@ fun AssistantScreen(model: DayModel,state: AppUiState,camera: () -> Unit,setting
             if (!session.busy && session.stage.isNotBlank()) {
                 TextButton({ sources = !sources }) { Text(session.stage + if (sources) " ▴" else " ▾") }
                 if (sources) RequestTiming(session)
-                if (sources) session.trace.forEach { tool -> Text("${tool.label} · ${tool.millis} ms", style = MaterialTheme.typography.bodySmall) }
+                if (sources) session.trace.forEach { tool -> Text("${tool.label} · ${if (tool.millis == 0L) "<1" else tool.millis} ms", style = MaterialTheme.typography.bodySmall) }
                 if (sources && session.summary.isNotBlank()) Text(session.summary, style = MaterialTheme.typography.bodySmall)
                 if (sources) session.used.forEach { ref ->
                     var open by remember(ref) { mutableStateOf(false) }
@@ -325,14 +335,14 @@ fun AssistantScreen(model: DayModel,state: AppUiState,camera: () -> Unit,setting
                 if (sources) {
                     RequestTiming(session)
                     if (session.summary.isNotBlank()) Text(session.summary, style = MaterialTheme.typography.bodySmall)
-                    session.trace.forEach { Text("${it.label} · ${it.millis} ms", style = MaterialTheme.typography.bodySmall) }
+                    session.trace.forEach { Text("${it.label} · ${if (it.millis == 0L) "<1" else it.millis} ms", style = MaterialTheme.typography.bodySmall) }
                     if (session.summary.isBlank() && session.trace.isEmpty()) Text("尚未收到公开摘要或工具结果", style = MaterialTheme.typography.bodySmall)
                 }
-                if (session.streamText.isNotBlank()) Text(session.streamText.visibleReply())
+                if (session.streamText.isNotBlank()) ConversationMarkdown(session.streamText.visibleReply())
                 if (sources && session.canInterrupt) Text("插话将停止本次生成，带上补充重新请求，可能再次计费。", style = MaterialTheme.typography.bodySmall)
             } else if (session.streamText.isNotBlank()) {
                 Text("未完成 · 仅供查看", style = MaterialTheme.typography.labelMedium)
-                Text(session.streamText.visibleReply(), style = MaterialTheme.typography.bodyMedium)
+                ConversationMarkdown(session.streamText.visibleReply())
             }
             if (session.error.isNotEmpty()) Surface(color = colors.errorContainer,shape = MaterialTheme.shapes.medium) { Text(session.error,Modifier.padding(14.dp),style = MaterialTheme.typography.bodyMedium) }
             if (session.retryable && session.draft.isNotBlank()) TextButton({ session.send() }, enabled = session.loading == 0) { Text("重新发送草稿") }
@@ -411,8 +421,22 @@ fun AssistantScreen(model: DayModel,state: AppUiState,camera: () -> Unit,setting
 @Composable
 private fun RequestTiming(session: AssistantSession) {
     fun millis(value: Long?) = value?.let { "%.1f 秒".format(java.util.Locale.ROOT, it / 1000.0) } ?: "—"
+    session.characterSpeed?.let { Text("正文速度约 $it 字/秒", style = MaterialTheme.typography.bodySmall) }
     Text("服务响应 ${millis(session.responseMillis)} · 正文首字 ${millis(session.firstTextMillis)}",
         style = MaterialTheme.typography.bodySmall)
-    Text("首段公开摘要 ${millis(session.firstSummaryMillis)} · ${session.requests} 次响应",
+    Text("公开摘要 ${session.firstSummaryMillis?.let { millis(it) } ?: if (session.busy) "等待服务返回" else "服务未提供"} · ${session.requests} 次响应",
         style = MaterialTheme.typography.bodySmall)
+}
+
+@Composable
+private fun ConversationMarkdown(text: String) {
+    val blocks = remember(text) { parseMarkdownBlocks(text) }
+    SelectionContainer {
+        Column(verticalArrangement = Arrangement.spacedBy(10.dp)) {
+            blocks.forEach {
+                MarkdownBlockView(it)
+                if (it is MdBlock.Table && it.headers.size > 2) Text("左右滑动查看完整表格", style = MaterialTheme.typography.labelSmall, color = MaterialTheme.colorScheme.onSurfaceVariant)
+            }
+        }
+    }
 }

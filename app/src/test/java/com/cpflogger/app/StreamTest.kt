@@ -14,7 +14,7 @@ class StreamTest {
         reply.accept("""{"choices":[{"delta":{"content":"已结束"},"finish_reason":"stop"}]}""", true)
         reply.accept("""{"choices":[{"delta":{"content":"过期","tool_calls":[{"id":"late"}]}}]}""", true)
         reply.accept("""{"usage":{"completion_tokens":21,"completion_tokens_details":{"reasoning_tokens":20}}}""", true)
-        assertEquals(listOf(Progress.Text("已结束")), events)
+        assertEquals(listOf(Progress.Text("已结束"), Progress.Usage(1)), events)
         assertTrue(reply.checked().calls.isEmpty())
         val incomplete = StreamReply(false) {}
         incomplete.accept("""{"choices":[{"message":{"content":"1/2/3"}}]}""", false)

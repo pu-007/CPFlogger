@@ -63,6 +63,16 @@ fun AiSettings(model: DayModel, firstRun: Boolean = false, dismiss: () -> Unit) 
     var memory by remember { mutableStateOf(false) }
     var clean by remember { mutableStateOf(false) }
     var waiting by remember { mutableStateOf(false) }
+    var elapsed by remember { mutableLongStateOf(0L) }
+    LaunchedEffect(waiting) {
+        if (waiting) {
+            val start = System.nanoTime()
+            while (waiting) {
+                elapsed = (System.nanoTime() - start) / 1_000_000_000
+                kotlinx.coroutines.delay(200)
+            }
+        }
+    }
     val diagnostics = remember { ProbeHistory(context) }
     var probes by remember(service) { mutableStateOf(diagnostics.read(service)) }
     var expanded by remember(service) { mutableStateOf(false) }
@@ -73,7 +83,7 @@ fun AiSettings(model: DayModel, firstRun: Boolean = false, dismiss: () -> Unit) 
     val scope = rememberCoroutineScope()
     val valid = service.validEndpoint() && service.model.isNotBlank()
     fun test(kind: String) {
-        waiting = true; result = "连接中…"
+        elapsed = 0; waiting = true; result = "连接中…"
         val snapshot = service
         val current = generation
         running = scope.launch {
@@ -137,7 +147,7 @@ fun AiSettings(model: DayModel, firstRun: Boolean = false, dismiss: () -> Unit) 
                         Column(Modifier.fillMaxWidth().padding(16.dp), verticalArrangement = Arrangement.spacedBy(10.dp)) {
                             Text("连接与图片", style = MaterialTheme.typography.titleMedium)
                             if (probes.isEmpty() && !waiting) Text("尚未检测", style = MaterialTheme.typography.bodySmall)
-                            if (waiting) { LinearProgressIndicator(Modifier.fillMaxWidth()); Text(result, style = MaterialTheme.typography.bodySmall) }
+                            if (waiting) { LinearProgressIndicator(Modifier.fillMaxWidth()); Text("$result · ${elapsed} 秒", style = MaterialTheme.typography.bodySmall) }
                             Row(Modifier.fillMaxWidth(), horizontalArrangement = Arrangement.spacedBy(8.dp)) {
                                 Column(Modifier.weight(1f)) {
                                     Text("正文首字", style = MaterialTheme.typography.labelMedium)
@@ -145,7 +155,7 @@ fun AiSettings(model: DayModel, firstRun: Boolean = false, dismiss: () -> Unit) 
                                 }
                                 Column(Modifier.weight(1f)) {
                                     Text("生成速度", style = MaterialTheme.typography.labelMedium)
-                                    Text(timing?.speed?.let { "约 $it t/s" } ?: "—", style = MaterialTheme.typography.titleLarge)
+                                    Text(timing?.speed?.let { "约 $it token/秒" } ?: timing?.characterSpeed?.let { "约 $it 字/秒" } ?: "未取得增量", style = MaterialTheme.typography.titleLarge)
                                 }
                             }
                             if (timing != null) Text("文字 · ${timing.result}", style = MaterialTheme.typography.bodySmall)
@@ -161,7 +171,7 @@ fun AiSettings(model: DayModel, firstRun: Boolean = false, dismiss: () -> Unit) 
                             Text("只发送合成文字和数字图片，服务可能计费。", style = MaterialTheme.typography.bodySmall)
                             TextButton({ expanded = !expanded }) { Text(if (expanded) "收起详情" else "查看详情") }
                             if (expanded) {
-                                Text("首字只统计正文；缺少可靠 token 用量或生成时段时，速度显示 —。", style = MaterialTheme.typography.bodySmall)
+                                Text("首字只统计正文；没有 token 用量时显示实际字速。服务整段返回时无法测量生成速度。", style = MaterialTheme.typography.bodySmall)
                                 probes.forEach { check ->
                                     Text("${check.label} · ${check.protocol} · ${check.result} · ${check.total} ms", style = MaterialTheme.typography.bodySmall)
                                 }

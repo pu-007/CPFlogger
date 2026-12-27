@@ -83,22 +83,6 @@ fun MealCamera(session: AssistantSession, systemCamera: () -> Unit, close: () ->
     var canFlip by remember { mutableStateOf(false) }
     var zoom by remember { mutableStateOf(emptyList<Float>()) }
     var selectedZoom by remember { mutableFloatStateOf(1f) }
-    var physical by remember { mutableStateOf(emptyList<Pair<String, CameraSelector>>()) }
-    var selectedLens by remember { mutableStateOf("自动") }
-    fun physicalLenses() {
-        val info = controller.cameraInfo ?: return
-        val logical = Camera2CameraInfo.from(info).cameraId
-        physical = runCatching {
-            info.physicalCameraInfos.sortedBy { Camera2CameraInfo.from(it).getCameraCharacteristic(android.hardware.camera2.CameraCharacteristics.LENS_INFO_AVAILABLE_FOCAL_LENGTHS)?.minOrNull() }
-                .mapIndexed { index, lens ->
-                    val id = Camera2CameraInfo.from(lens).cameraId
-                    "镜头 ${index + 1}" to CameraSelector.Builder()
-                        .requireLensFacing(info.lensFacing)
-                        .addCameraFilter { cameras -> cameras.filter { Camera2CameraInfo.from(it).cameraId == logical } }
-                        .setPhysicalCameraId(id).build()
-                }
-        }.getOrDefault(emptyList())
-    }
     fun lenses() {
         val state = controller.zoomState.value ?: return
         selectedZoom = 1f
@@ -114,7 +98,6 @@ fun MealCamera(session: AssistantSession, systemCamera: () -> Unit, close: () ->
                 controller.bindToLifecycle(lifecycle)
                 canFlip = controller.hasCamera(CameraSelector.DEFAULT_FRONT_CAMERA) && controller.hasCamera(CameraSelector.DEFAULT_BACK_CAMERA)
                 lenses()
-                physicalLenses()
                 ready = true
             }.onFailure { unavailable = true }
         },context.mainExecutor)
@@ -156,7 +139,7 @@ fun MealCamera(session: AssistantSession, systemCamera: () -> Unit, close: () ->
         takeNext()
     }
     Dialog(onDismissRequest = { if (!taking) close() },properties = DialogProperties(usePlatformDefaultWidth = false, decorFitsSystemWindows = false)) {
-        Column(Modifier.fillMaxSize().background(Color.Black).safeDrawingPadding()) {
+        Column(Modifier.fillMaxSize().background(MaterialTheme.colorScheme.surface).safeDrawingPadding()) {
             Box(Modifier.fillMaxWidth().weight(1f),contentAlignment = Alignment.Center) {
                 if (unavailable) Text("相机不可用，请返回后从相册选图",color = Color.White)
                 else AndroidView(factory = { PreviewView(it).apply {
@@ -177,9 +160,7 @@ fun MealCamera(session: AssistantSession, systemCamera: () -> Unit, close: () ->
                         val old = controller.cameraSelector
                         runCatching {
                             controller.cameraSelector = if (controller.cameraInfo?.lensFacing == CameraSelector.LENS_FACING_BACK) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA
-                            selectedLens = "自动"
                             lenses()
-                            physicalLenses()
                         }.onFailure {
                             runCatching { controller.cameraSelector = old }
                             session.error = "镜头切换失败，请重试"
@@ -193,21 +174,10 @@ fun MealCamera(session: AssistantSession, systemCamera: () -> Unit, close: () ->
                 }
                 }
                 Column(Modifier.align(Alignment.BottomCenter).fillMaxWidth().background(Color.Black.copy(alpha = 0.4f))) {
-                    if (physical.isNotEmpty()) Row(Modifier.fillMaxWidth().horizontalScroll(rememberScrollState()), horizontalArrangement = Arrangement.Center) {
-                        (listOf("自动" to (if (controller.cameraInfo?.lensFacing == CameraSelector.LENS_FACING_FRONT) CameraSelector.DEFAULT_FRONT_CAMERA else CameraSelector.DEFAULT_BACK_CAMERA)) + physical).forEach { (label, selector) ->
-                            TextButton({
-                                val old = controller.cameraSelector
-                                runCatching { controller.cameraSelector = selector; selectedLens = label; lenses() }.onFailure {
-                                    runCatching { controller.cameraSelector = old }
-                                    session.error = "这个镜头暂不可用，已保留原镜头"
-                                }
-                            }, enabled = !taking) { Text(label, color = if (selectedLens == label) Color(0xFFB0E9CE) else Color.White) }
-                        }
-                    }
                     if (zoom.isNotEmpty()) Row(Modifier.align(Alignment.CenterHorizontally).horizontalScroll(rememberScrollState()), verticalAlignment = Alignment.CenterVertically) {
                         Text("变焦", color = Color.White, style = MaterialTheme.typography.labelSmall)
                         zoom.forEach { ratio -> TextButton({ controller.setZoomRatio(ratio); selectedZoom = ratio },enabled = !taking) {
-                            Text("${ratio.toString().removeSuffix(".0")}×",color = if (ratio == selectedZoom) Color(0xFFB0E9CE) else Color.White)
+                            Text("${ratio.toString().removeSuffix(".0")}×",color = if (ratio == selectedZoom) MaterialTheme.colorScheme.primaryContainer else Color.White)
                         } }
                     }
                     Photos(session.photos, session::removePhoto)
@@ -222,13 +192,13 @@ fun MealCamera(session: AssistantSession, systemCamera: () -> Unit, close: () ->
             Column(Modifier.fillMaxWidth().padding(14.dp)) {
                 Row(Modifier.fillMaxWidth(),verticalAlignment = Alignment.CenterVertically) {
                     Column(Modifier.weight(1f)) {
-                        Text("$captureCount / $MAX_PHOTOS",color = Color.White,style = MaterialTheme.typography.titleMedium)
-                        Text(if (captureCount >= MAX_PHOTOS) "已选满" else "可连续拍",color = Color.White,style = MaterialTheme.typography.labelSmall)
+                        Text("$captureCount / $MAX_PHOTOS",color = MaterialTheme.colorScheme.onSurface,style = MaterialTheme.typography.titleMedium)
+                        Text(if (captureCount >= MAX_PHOTOS) "已选满" else "可连续拍",color = MaterialTheme.colorScheme.onSurfaceVariant,style = MaterialTheme.typography.labelSmall)
                     }
                     Surface(onClick = ::capture,enabled = ready && captureCount < MAX_PHOTOS,
                         modifier = Modifier.size(76.dp).semantics { contentDescription = "快门" },shape = CircleShape,
-                        color = if (ready && captureCount < MAX_PHOTOS) Color.White else Color.Gray) {
-                        Box(contentAlignment = Alignment.Center) { Glyph(MealGlyph.Camera,Color.Black) }
+                        color = if (ready && captureCount < MAX_PHOTOS) MaterialTheme.colorScheme.primary else MaterialTheme.colorScheme.surfaceVariant) {
+                        Box(contentAlignment = Alignment.Center) { Glyph(MealGlyph.Camera,MaterialTheme.colorScheme.onPrimary) }
                     }
                     Box(Modifier.weight(1f),contentAlignment = Alignment.CenterEnd) {
                         FilledTonalButton(close,enabled = !taking,contentPadding = PaddingValues(horizontal = 14.dp)) {

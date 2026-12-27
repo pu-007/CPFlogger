@@ -14,6 +14,8 @@ internal class Timing(private val clock: () -> Long = System::nanoTime) {
     private var first: Long? = null
     private var last: Long? = null
     private var count = 0
+    private var characters = 0
+    private var firstCharacters = 0
     private var tokens: Int? = null
     private var requests = 0
     var protocol = ""
@@ -29,16 +31,23 @@ internal class Timing(private val clock: () -> Long = System::nanoTime) {
         if (requests != 1 || count < 2 || duration < 100_000_000 || output <= 1) return null
         return (output - 1L) * 1_000_000_000 / duration
     }
+    val characterSpeed: Long? get() {
+        val duration = (last ?: return null) - (first ?: return null)
+        if (count < 2 || duration < 100_000_000) return null
+        return (characters - firstCharacters).toLong() * 1_000_000_000 / duration
+    }
     fun accept(event: Progress) {
         when (event) {
             is Progress.Headers -> {
                 requests++
+                first = null; last = null; count = 0; characters = 0; firstCharacters = 0; tokens = null
                 if (response == null) response = event.millis
                 protocol = if (event.protocol == "responses") "Responses" else "Chat"
             }
             is Progress.Text -> if (event.incremental && event.delta.isNotBlank()) {
                 val now = clock()
-                if (first == null) first = now
+                characters += event.delta.codePointCount(0, event.delta.length)
+                if (first == null) { first = now; firstCharacters = characters }
                 last = now
                 count++
             }
@@ -52,9 +61,9 @@ internal class Timing(private val clock: () -> Long = System::nanoTime) {
 internal data class Probe(val label: String, val result: String, val total: Long, val protocol: String,
     val response: Long?, val firstMillis: Long?, val speed: Long?, val confirmed: String,
     val at: String = LocalDateTime.now().format(DateTimeFormatter.ofPattern("yyyy-MM-dd HH:mm")),
-    val requested: String = confirmed) {
+    val requested: String = confirmed, val characterSpeed: Long? = null) {
     fun encode() = buildJsonObject {
-        put("label", label); put("result", result); put("total", total); put("protocol", protocol)
+        put("characters", characterSpeed); put("label", label); put("result", result); put("total", total); put("protocol", protocol)
         put("response", response); put("first", firstMillis); put("speed", speed); put("confirmed", confirmed); put("at", at); put("requested", requested)
     }
 }
@@ -68,7 +77,7 @@ internal fun decodeProbes(raw: String): List<Probe> = runCatching {
     Json.parseToJsonElement(raw).jsonArray.map { value ->
         val row = value.jsonObject
         Probe(row.str("label"), row.str("result"), row.str("total").toLong(), row.str("protocol"),
-            row.str("response").toLongOrNull(), row.str("first").toLongOrNull(), row.str("speed").toLongOrNull(), row.str("confirmed"), row.str("at"), row.str("requested"))
+            row.str("response").toLongOrNull(), row.str("first").toLongOrNull(), row.str("speed").toLongOrNull(), row.str("confirmed"), row.str("at"), row.str("requested"), row.str("characters").toLongOrNull())
     }
 }.getOrDefault(emptyList())
 
@@ -162,5 +171,5 @@ internal suspend fun Service.probe(kind: String, photo: (String) -> ByteArray): 
     }
     return Probe(kind, outcome, (System.nanoTime() - started) / 1_000_000, timing.protocol.ifBlank { protocolUsed },
         timing.response, timing.firstMillis.takeUnless { kind == "插话" }, timing.speed.takeUnless { kind == "插话" },
-        if (kind == "强度" && outcome.startsWith("已确认")) timing.effort else "", requested = effortOptions[config.effort].orEmpty())
+        if (kind == "强度" && outcome.startsWith("已确认")) timing.effort else "", requested = effortOptions[config.effort].orEmpty(), characterSpeed = timing.characterSpeed.takeUnless { kind == "插话" })
 }
